@@ -1,4 +1,39 @@
-{% extends "base.html" %}{% block content %}<h1>Confirm {{ confirmation.action.value }}</h1>
-<dl><dt>Account</dt><dd>{{ confirmation.account.account_id }}</dd><dt>Strategy</dt><dd>{{ confirmation.account.strategy_name }}</dd><dt>Replacement Set</dt><dd>{{ confirmation.account.replacement_set or "None" }}</dd><dt>Execution</dt><dd>{{ confirmation.execute_at|eastern_time }}{% if confirmation.scheduled %} (next market open){% else %} (now){% endif %}</dd></dl>
-<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="request_token" value="{{ request_token }}">
-{% if confirmation.live_ack_required %}<label><input type="checkbox" name="live_acknowledgement" required> I understand this action may place live broker orders.</label>{% endif %}<button>Confirm {{ confirmation.action.value }}</button></form>{% endblock %}
+{% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Confirm {{ confirmation.action.value|title }} · Zehnlabs Rebalancer{% endblock %}
+{% block content %}
+{% call ui.page_header('Review action', 'Confirm ' ~ confirmation.action.value, 'Check the Account, Strategy, and execution timing before continuing.') %}
+  <a class="button button--secondary" href="/accounts">Back to Accounts</a>
+{% endcall %}
+
+{% if confirmation.action.value == 'preview' %}
+  {% call ui.alert('success', 'Preview is read-only') %}<p>This action places and cancels no orders. It only shows the proposed trading plan based on assigned strategy allocations.</p>{% endcall %}
+{% elif confirmation.live_ack_required %}
+  {% call ui.alert('error', 'Live broker action') %}<p>This action may place live orders in the Account shown below.</p>{% endcall %}
+{% elif confirmation.scheduled %}
+  {% call ui.alert('info', 'Rebalance will be scheduled') %}<p>Rebalance will run at the next market open shown below.</p>{% endcall %}
+{% endif %}
+
+<div class="confirmation-shell">
+  <section class="panel" aria-labelledby="confirmation-summary-title">
+    <div class="panel__header"><div><h2 id="confirmation-summary-title">Action summary</h2><p>Review these details carefully.</p></div>{{ ui.label_badge(confirmation.action.value, 'warning' if confirmation.live_ack_required else 'neutral') }}</div>
+    <dl class="detail-grid">
+      <div><dt>Account</dt><dd>{{ confirmation.account.account_id }}</dd></div>
+      <div><dt>Strategy</dt><dd>{{ confirmation.account.strategy_name|strategy_name }}</dd></div>
+      <div><dt>Replacement Set</dt><dd>{{ confirmation.account.replacement_set or "None" }}</dd></div>
+      <div><dt>Trading mode</dt><dd>{{ mode }}</dd></div>
+      <div><dt>Action</dt><dd>{{ confirmation.action.value|title }}</dd></div>
+      <div><dt>Execution</dt><dd>{{ confirmation.execute_at|dashboard_time }}{% if confirmation.scheduled %} (next market open){% else %} (now){% endif %}</dd></div>
+    </dl>
+  </section>
+  <aside class="confirmation-action card" aria-labelledby="final-action-title">
+    <h2 id="final-action-title">Confirm action</h2>
+    <p class="muted small">Review the details above before continuing.</p>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="request_token" value="{{ request_token }}">
+      {% if confirmation.live_ack_required %}<label class="acknowledgement"><input type="checkbox" name="live_acknowledgement" required><span>I understand this action may place live broker orders.</span></label>{% endif %}
+      <button class="{{ 'button--danger' if confirmation.live_ack_required else '' }}" type="submit">{% if confirmation.action.value == 'preview' %}Start preview{% elif confirmation.scheduled %}Schedule rebalance{% else %}Rebalance now{% endif %}</button>
+    </form>
+  </aside>
+</div>
+{% endblock %}

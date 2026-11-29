@@ -29,7 +29,6 @@ RUNS_PAGE_SIZE = 50
 @dataclass(frozen=True)
 class AccountFormRow:
     account_id: str
-    selected: bool
     enabled: bool
     strategy_name: str
     replacement_set: Optional[str]
@@ -40,6 +39,7 @@ class AccountFormRow:
 class SubmittedAccountForm:
     rows: tuple[AccountFormRow, ...]
     accounts: tuple[AccountConfig, ...]
+    editable_account_ids: frozenset[str]
     field_errors: dict[str, dict[str, str]]
     error_summary: tuple[str, ...]
 
@@ -91,10 +91,10 @@ def build_router(
             "error.html",
             {
                 "message": (
-                    "This Account already has outstanding work for that action."
+                    "This Account already has a pending action of this type."
                 ),
                 "link_href": f"/work/{error.existing.work_id}",
-                "link_text": "View existing Work Item",
+                "link_text": "View pending action",
             },
             session,
             status_code=409,
@@ -102,8 +102,7 @@ def build_router(
 
     async def submitted_accounts(request: Request) -> SubmittedAccountForm:
         form = await request.form()
-        selected = {str(value) for value in form.getlist("selected_account_id")}
-        ids = selected | {
+        ids = {
             str(key)[len("strategy_") :]
             for key in form.keys()
             if str(key).startswith("strategy_")
@@ -123,15 +122,12 @@ def build_router(
             replacement = str(form.get(f"replacement_{account_id}", "")) or None
             row = AccountFormRow(
                 account_id=account_id,
-                selected=account_id in selected,
                 enabled=form.get(f"enabled_{account_id}") == "on",
                 strategy_name=strategy,
                 replacement_set=replacement,
                 discovered=False,
             )
             rows.append(row)
-            if not row.selected:
-                continue
             try:
                 accounts.append(
                     AccountConfig(
@@ -154,6 +150,9 @@ def build_router(
         return SubmittedAccountForm(
             rows=tuple(rows),
             accounts=tuple(accounts),
+            editable_account_ids=frozenset(
+                str(account_id) for account_id in form.getlist("editable_account_id")
+            ),
             field_errors=field_errors,
             error_summary=tuple(summary),
         )
@@ -163,8 +162,8 @@ def build_router(
         discovery=None,
         error: Optional[str] = None,
         message: Optional[str] = None,
-        onboarding: bool = False,
         rows_override: Optional[tuple[AccountFormRow, ...]] = None,
+        editable_account_ids: Optional[frozenset[str]] = None,
         field_errors: Optional[dict[str, dict[str, str]]] = None,
         error_summary: tuple[str, ...] = (),
     ) -> dict[str, Any]:
@@ -177,32 +176,51 @@ def build_router(
                 rows.append(
                     AccountFormRow(
                         account_id=account_id,
-                        selected=account is not None,
                         enabled=account.enabled if account is not None else True,
                         strategy_name=account.strategy_name if account is not None else "",
                         replacement_set=account.replacement_set if account is not None else None,
                         discovered=account_id in discovered,
                     )
                 )
+        editable = (
+            frozenset(
+                account_id for account_id in discovered if account_id not in stored
+            )
+            if editable_account_ids is None
+            else frozenset(
+                account_id
+                for account_id in editable_account_ids
+                if account_id in {row.account_id for row in rows}
+            )
+        )
+        strategy_catalog = (
+            tuple(discovery.strategies)
+            if discovery is not None
+            else tuple(getattr(application, "strategy_catalog", lambda: ())())
+        )
+        replacement_sets = (
+            tuple(discovery.replacement_sets)
+            if discovery is not None
+            else tuple(getattr(application, "replacement_sets", lambda: ())())
+        )
         return {
             "rows": rows,
+            "stored_account_ids": frozenset(stored),
+            "editable_account_ids": editable,
+            "adding_accounts": any(account_id not in stored for account_id in editable),
+            "editing_saved_accounts": any(account_id in stored for account_id in editable),
             "discovery": discovery,
+            "strategies": strategy_catalog,
+            "strategy_names": frozenset(strategy.name for strategy in strategy_catalog),
+            "replacement_sets": replacement_sets,
+            "replacement_names": frozenset(
+                replacement.name for replacement in replacement_sets
+            ),
             "error": error,
             "message": message,
-            "onboarding": onboarding,
             "field_errors": field_errors or {},
             "error_summary": error_summary,
-            "initial_confirmations": (
-                getattr(application, "onboarding_confirmations", lambda: [])()
-                if onboarding
-                else []
-            ),
-            "live_ack_required": (
-                onboarding and application.settings.trading_mode == "live"
-            ),
-            "save_action": "/onboarding/save" if onboarding else "/accounts/save",
-            "preview_token": secrets.token_urlsafe(32),
-            "finish_token": secrets.token_urlsafe(32),
+            "save_action": "/accounts/save",
         }
 
     @router.get("/login", response_class=HTMLResponse)
@@ -275,28 +293,14 @@ def build_router(
         session = authenticated(request)
         if session is None:
             return login_redirect()
-        status = await application.status()
-        return page(
-            request,
-            "onboarding.html",
-            {
-                "status": status,
-                "accounts": application.list_accounts(),
-                "discovery": None,
-                "error": None,
-                "preview_token": secrets.token_urlsafe(32),
-                "finish_token": secrets.token_urlsafe(32),
-                "initial_confirmations": getattr(
-                    application, "onboarding_confirmations", lambda: []
-                )(),
-                "live_ack_required": application.settings.trading_mode == "live",
-            },
-            session,
-        )
+        return RedirectResponse("/accounts", status_code=303)
 
     @router.post("/onboarding/discover", response_class=HTMLResponse)
     @router.post("/accounts/discover", response_class=HTMLResponse)
-    async def discover(request: Request, csrf_token: str = Form("")) -> Response:
+    async def discover(
+        request: Request,
+        csrf_token: str = Form(""),
+    ) -> Response:
         session = auth.require_post(request, csrf_token)
         if session is None:
             return forbidden()
@@ -315,7 +319,6 @@ def build_router(
             account_context(
                 discovery=discovery,
                 error=error,
-                onboarding=request.url.path.startswith("/onboarding"),
             ),
             session,
             status_code=503 if error else 200,
@@ -328,14 +331,17 @@ def build_router(
         if session is None:
             return forbidden()
         submission = await submitted_accounts(request)
+        submitted_editable_ids = submission.editable_account_ids or frozenset(
+            row.account_id for row in submission.rows
+        )
         if submission.field_errors:
             return page(
                 request,
                 "accounts.html",
                 account_context(
                     error="Correct the highlighted Account fields and submit again.",
-                    onboarding=request.url.path.startswith("/onboarding"),
                     rows_override=submission.rows,
+                    editable_account_ids=submitted_editable_ids,
                     field_errors=submission.field_errors,
                     error_summary=submission.error_summary,
                 ),
@@ -356,15 +362,14 @@ def build_router(
                 relevant_field = "account_id"
             if relevant_field is not None:
                 for row in submission.rows:
-                    if row.selected:
-                        field_errors.setdefault(row.account_id, {})[relevant_field] = message
+                    field_errors.setdefault(row.account_id, {})[relevant_field] = message
             return page(
                 request,
                 "accounts.html",
                 account_context(
                     error=message,
-                    onboarding=request.url.path.startswith("/onboarding"),
                     rows_override=submission.rows,
+                    editable_account_ids=submitted_editable_ids,
                     field_errors=field_errors,
                     error_summary=(message,),
                 ),
@@ -376,8 +381,7 @@ def build_router(
             "accounts.html",
             account_context(
                 error=result.degraded_error,
-                message="Account configuration saved.",
-                onboarding=request.url.path.startswith("/onboarding"),
+                message="Accounts saved.",
             ),
             session,
         )
@@ -401,7 +405,7 @@ def build_router(
             return page(
                 request,
                 "error.html",
-                {"message": "Preview work could not be created. Try again."},
+                {"message": "The preview could not be started. Try again."},
                 session,
                 status_code=409,
             )
@@ -428,7 +432,7 @@ def build_router(
                 "error.html",
                 {
                     "message": (
-                        "Finishing live onboarding requires the explicit "
+                        "Finishing live setup requires the explicit "
                         "order-placement acknowledgement shown with the Account actions "
                         "and execution times."
                     )
@@ -446,7 +450,7 @@ def build_router(
             return page(
                 request,
                 "error.html",
-                {"message": "Initial rebalance work could not be created. Try again."},
+                {"message": "Setup could not be completed. Try again."},
                 session,
                 status_code=409,
             )
@@ -464,6 +468,91 @@ def build_router(
             request,
             "accounts.html",
             account_context(),
+            session,
+        )
+
+    @router.get("/accounts/{account_id}/edit", response_class=HTMLResponse)
+    async def edit_account(request: Request, account_id: str) -> Response:
+        session = authenticated(request)
+        if session is None:
+            return login_redirect()
+        if not any(
+            account.account_id == account_id for account in application.list_accounts()
+        ):
+            return HTMLResponse("Not found.", status_code=404)
+        return page(
+            request,
+            "accounts.html",
+            account_context(editable_account_ids=frozenset({account_id})),
+            session,
+        )
+
+    @router.get("/accounts/{account_id}/remove", response_class=HTMLResponse)
+    async def remove_account_confirmation(request: Request, account_id: str) -> Response:
+        session = authenticated(request)
+        if session is None:
+            return login_redirect()
+        account = next(
+            (
+                configured
+                for configured in application.list_accounts()
+                if configured.account_id == account_id
+            ),
+            None,
+        )
+        if account is None:
+            return HTMLResponse("Not found.", status_code=404)
+        return page(
+            request,
+            "account_remove.html",
+            {"account": account, "error": None},
+            session,
+        )
+
+    @router.post("/accounts/{account_id}/remove", response_class=HTMLResponse)
+    async def remove_account(
+        request: Request, account_id: str, csrf_token: str = Form("")
+    ) -> Response:
+        session = auth.require_post(request, csrf_token)
+        if session is None:
+            return forbidden()
+        accounts = application.list_accounts()
+        account = next(
+            (configured for configured in accounts if configured.account_id == account_id),
+            None,
+        )
+        if account is None:
+            return HTMLResponse("Not found.", status_code=404)
+        try:
+            result = await application.replace_accounts(
+                [configured for configured in accounts if configured.account_id != account_id]
+            )
+        except (ValueError, ValidationError, StateError) as exc:
+            return page(
+                request,
+                "account_remove.html",
+                {"account": account, "error": str(exc)},
+                session,
+                status_code=422,
+            )
+        except Exception:
+            return page(
+                request,
+                "account_remove.html",
+                {
+                    "account": account,
+                    "error": "The Account could not be removed. Try again.",
+                },
+                session,
+                status_code=422,
+            )
+        return page(
+            request,
+            "accounts.html",
+            account_context(
+                error=result.degraded_error,
+                message=f"Account {account_id} removed.",
+            ),
             session,
         )
 
@@ -581,7 +670,7 @@ def build_router(
             return page(
                 request,
                 "error.html",
-                {"message": "A live rebalance requires the unchecked order-placement acknowledgement."},
+                {"message": "Select the order-placement acknowledgement before continuing."},
                 session,
                 status_code=422,
             )
@@ -719,6 +808,7 @@ def build_router(
         context = {
             "runs": rows,
             "filters": filters,
+            "has_filters": any(filters.values()),
             "outcomes": tuple(value.value for value in RunOutcome),
             "sources": (
                 (RunSource.SIGNAL.value, "Signal"),

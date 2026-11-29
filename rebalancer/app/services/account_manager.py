@@ -31,6 +31,7 @@ from ..allocations import (
     AllocationsUnavailable,
     StrategyCatalogEntry,
 )
+from ..presentation import format_strategy_name
 from ..settings import RuntimeSettings
 from ..state.sqlite import SQLiteState
 
@@ -127,6 +128,7 @@ class AccountManager:
         self._reconcile_waiters: list[tuple[int, asyncio.Future[bool]]] = []
         self._stopping = False
         self._discovered_accounts: set[str] = set()
+        self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
         self.gateway_readiness = self._initial_gateway_readiness()
         self.zehnlabs_readiness = self._initial_zehnlabs_readiness()
 
@@ -183,7 +185,7 @@ class AccountManager:
         if not self.settings.zehnlabs_api_key.strip():
             self.zehnlabs_readiness = ExternalReadiness(
                 state=ReadinessState.MISSING,
-                message="ZEHNLABS_API_KEY is missing.",
+                message="Zehnlabs API key is missing.",
             )
             raise ReadinessError(self.zehnlabs_readiness.message)
         try:
@@ -214,30 +216,60 @@ class AccountManager:
             for name, rules in sorted(REPLACEMENT_SETS.items())
         )
         self._discovered_accounts = set(accounts.accounts)
+        self._strategy_catalog = tuple(strategies)
         return DiscoveryResult(
             accounts=accounts.accounts,
             strategies=tuple(strategies),
             replacement_sets=replacements,
         )
 
+    def strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
+        return self._strategy_catalog
+
+    def replacement_sets(self) -> tuple[ReplacementSetInfo, ...]:
+        return tuple(
+            ReplacementSetInfo(name=name, rules=len(rules))
+            for name, rules in sorted(REPLACEMENT_SETS.items())
+        )
+
+    def strategy_display_name(self, strategy_name: str) -> str:
+        return next(
+            (
+                strategy.long_name
+                for strategy in self._strategy_catalog
+                if strategy.name == strategy_name
+            ),
+            format_strategy_name(strategy_name),
+        )
+
     async def save(self, accounts: Sequence[AccountConfig]) -> AccountSaveResult:
         candidate = list(accounts)
         validate_account_set(candidate, expected_mode=self.settings.trading_mode)
-        existing_ids = {
-            account.account_id
+        existing = {
+            account.account_id: account
             for account in self.state.list_accounts(self.settings.trading_mode)
         }
         undiscovered = sorted(
             account.account_id
             for account in candidate
-            if account.account_id not in existing_ids
+            if account.account_id not in existing
             and account.account_id not in self._discovered_accounts
         )
         if undiscovered:
             raise ValueError(
                 "Discover managed IBKR Accounts before adding: " + ", ".join(undiscovered)
             )
-        await self._verify_allocations(candidate)
+        await self._verify_allocations(
+            [
+                account
+                for account in candidate
+                if (
+                    (previous := existing.get(account.account_id)) is None
+                    or account.strategy_name != previous.strategy_name
+                    or (account.enabled and not previous.enabled)
+                )
+            ]
+        )
         self.state.replace_accounts(self.settings.trading_mode, candidate)
         self.load_committed()
         await self._reconcile_or_degrade()
@@ -264,9 +296,11 @@ class AccountManager:
         if accounts and not self.settings.zehnlabs_api_key.strip():
             self.zehnlabs_readiness = ExternalReadiness(
                 state=ReadinessState.MISSING,
-                message="ZEHNLABS_API_KEY is missing.",
+                message="Zehnlabs API key is missing.",
             )
-            raise ValueError("Cannot verify Strategies because ZEHNLABS_API_KEY is not configured.")
+            raise ValueError(
+                "Cannot verify Strategies because the Zehnlabs API key is missing."
+            )
         selected = sorted({account.strategy_name for account in accounts})
         fetched: dict[str, Targets] = {}
         if selected:
@@ -276,6 +310,7 @@ class AccountManager:
                 self.config.api.allocation_timeout_seconds,
             ) as client:
                 for strategy in selected:
+                    display_name = self.strategy_display_name(strategy)
                     try:
                         fetched[strategy] = validate_and_scale(await client.fetch(strategy))
                     except AllocationsAuthenticationError:
@@ -284,7 +319,8 @@ class AccountManager:
                             message="Zehnlabs rejected the configured API key.",
                         )
                         raise ValueError(
-                            f"Strategy '{strategy}' could not be validated because the Zehnlabs key was rejected."
+                            f"Strategy '{display_name}' could not be validated because "
+                            "the Zehnlabs key was rejected."
                         ) from None
                     except AllocationsUnavailable:
                         self.zehnlabs_readiness = ExternalReadiness(
@@ -292,10 +328,12 @@ class AccountManager:
                             message="Zehnlabs connectivity could not be verified.",
                         )
                         raise ValueError(
-                            f"Strategy '{strategy}' could not be validated."
+                            f"Strategy '{display_name}' could not be validated."
                         ) from None
                     except Exception as exc:
-                        raise ValueError(f"Strategy '{strategy}' could not be validated.") from exc
+                        raise ValueError(
+                            f"Strategy '{display_name}' could not be validated."
+                        ) from exc
         if selected:
             self.zehnlabs_readiness = ExternalReadiness(
                 state=ReadinessState.READY,
@@ -309,8 +347,9 @@ class AccountManager:
                         targets.weights, REPLACEMENT_SETS[account.replacement_set]
                     )
                 except Exception as exc:
+                    display_name = self.strategy_display_name(account.strategy_name)
                     raise ValueError(
-                        f"Strategy '{account.strategy_name}' is invalid with Replacement Set "
+                        f"Strategy '{display_name}' is invalid with Replacement Set "
                         f"'{account.replacement_set}'."
                     ) from exc
 
@@ -387,7 +426,7 @@ class AccountManager:
         if not self.settings.zehnlabs_api_key.strip():
             return ExternalReadiness(
                 state=ReadinessState.MISSING,
-                message="ZEHNLABS_API_KEY is missing.",
+                message="Zehnlabs API key is missing.",
             )
         return ExternalReadiness(
             state=ReadinessState.UNVERIFIED,

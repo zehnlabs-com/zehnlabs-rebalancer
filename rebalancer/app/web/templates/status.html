@@ -1,16 +1,104 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Overview · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-<h1>Status</h1>
-<p>Mode: <strong>{{ status.trading_mode|upper }}</strong></p>
-<p>Onboarding: {{ "complete" if status.onboarded else "required" }}</p>
-<dl>
-  <dt>Gateway</dt><dd>{{ status.readiness.gateway_state }} — {{ status.readiness.gateway_message }}</dd>
-  <dt>Zehnlabs</dt><dd>{{ status.readiness.zehnlabs_state }} — {{ status.readiness.zehnlabs_message }}</dd>
-  <dt>Ably</dt><dd>{{ status.readiness.ably_state }} — {{ status.readiness.ably_message }}</dd>
-</dl>
-<p>Pending Work Items: {{ status.pending_work }}</p>
-{% if status.critical_storage_error %}<div class="error">{{ status.critical_storage_error }}</div>{% endif %}
-{% if status.readiness.degraded_error %}<div class="warning">{{ status.readiness.degraded_error }}</div>{% endif %}
-{% if not status.onboarded %}<p><a href="/onboarding">Start onboarding</a></p>{% endif %}
-<h2>Recent Runs</h2><ul>{% for run in status.recent_runs %}<li><a href="/runs/{{ run.run_id }}">{{ run.account_id }} · {{ run.status }}</a></li>{% else %}<li>No Runs yet.</li>{% endfor %}</ul>
+{% call ui.page_header('Overview', 'System overview', 'Monitor connectivity, pending actions, and recent activity.') %}
+  {% if status.onboarded %}
+    <a class="button button--brand-cta" href="/accounts">Manage Accounts</a>
+  {% else %}
+    <form method="post" action="/accounts/discover">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Add accounts</button>
+    </form>
+  {% endif %}
+{% endcall %}
+
+{% if status.critical_storage_error %}
+  {% call ui.alert('error', 'Storage requires attention') %}<p>{{ status.critical_storage_error }}</p>{% endcall %}
+{% endif %}
+{% if status.readiness.degraded_error %}
+  {% call ui.alert('warning', 'Signal delivery is degraded') %}<p>{{ status.readiness.degraded_error }}</p>{% endcall %}
+{% endif %}
+{% if not status.onboarded %}
+  {% call ui.alert('info', 'Add an Account') %}
+    <p>Add a brokerage Account and assign it a strategy.</p>
+  {% endcall %}
+{% endif %}
+
+<section class="metric-grid" aria-label="Operational summary">
+  <div class="metric-card">
+    <span class="metric-card__label">Trading mode</span>
+    <span class="metric-card__value">{{ status.trading_mode|upper }}</span>
+    <span class="metric-card__meta">Paper or Live</span>
+  </div>
+  <div class="metric-card">
+    <span class="metric-card__label">Accounts</span>
+    <span class="metric-card__value">{{ "Ready" if status.onboarded else "Required" }}</span>
+    <span class="metric-card__meta">{{ "Accounts are configured" if status.onboarded else "Add at least one Account" }}</span>
+  </div>
+  <div class="metric-card">
+    <span class="metric-card__label">Pending actions</span>
+    <span class="metric-card__value">{{ status.pending_work }}</span>
+    <span class="metric-card__meta">Queued for execution</span>
+  </div>
+  <div class="metric-card">
+    <span class="metric-card__label">Request intake</span>
+    <span class="metric-card__value">{{ "Available" if status.accepting_mutations else "Paused" }}</span>
+    <span class="metric-card__meta">{{ "New requests can be submitted" if status.accepting_mutations else "New requests are temporarily paused" }}</span>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="readiness-title">
+  <div class="panel__header">
+    <div><h2 id="readiness-title">Readiness</h2><p>Connectivity is verified during Account discovery and normal operation.</p></div>
+  </div>
+  <div class="panel__body readiness-grid">
+    <article class="readiness-card">
+      <div class="readiness-card__header"><h3>IBKR Gateway</h3>{{ ui.status_badge(status.readiness.gateway_state) }}</div>
+      <p>{{ status.readiness.gateway_message }}</p>
+    </article>
+    <article class="readiness-card">
+      <div class="readiness-card__header"><h3>Zehnlabs</h3>{{ ui.status_badge(status.readiness.zehnlabs_state) }}</div>
+      <p>{{ status.readiness.zehnlabs_message }}</p>
+    </article>
+    <article class="readiness-card">
+      <div class="readiness-card__header"><h3>Strategy signals</h3>{{ ui.status_badge(status.readiness.ably_state) }}</div>
+      <p>{{ status.readiness.ably_message }}</p>
+    </article>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="recent-runs-title">
+  <div class="section-heading">
+    <div><h2 id="recent-runs-title">Recent Runs</h2><p>The latest activity across configured Accounts.</p></div>
+    <a href="/runs">View all Runs</a>
+  </div>
+  {% if status.recent_runs %}
+  <div class="table-shell" role="region" tabindex="0" aria-label="Recent Runs table">
+    <table class="data-table">
+      <caption class="visually-hidden">Ten most recent Runs</caption>
+      <thead><tr><th scope="col">Account</th><th scope="col">Requested</th><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
+      <tbody>
+      {% for run in status.recent_runs %}
+        <tr>
+          <td><a href="/runs/{{ run.run_id }}">{{ run.account_id }}</a></td>
+          <td><time class="table-secondary mono" datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></td>
+          <td>{{ run.trading_mode|upper }} · {{ run.run_mode|replace('_', ' ')|title }}</td>
+          <td>{{ ui.status_badge(run.status) }}</td>
+          <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}Awaiting result{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    {% if status.onboarded %}
+      {% call ui.empty_state('No Runs yet', 'Preview an enabled Account to verify connectivity and see its first Run here.') %}
+        <a class="button button--secondary" href="/accounts">View Accounts</a>
+      {% endcall %}
+    {% else %}
+      {{ ui.empty_state('No Runs yet', 'Runs will appear here after an Account is added and an action finishes.') }}
+    {% endif %}
+  {% endif %}
+</section>
 {% endblock %}

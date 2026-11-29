@@ -1,1 +1,47 @@
-{% extends "base.html" %}{% block content %}<h1>Run {{ run.run_id }}</h1><dl><dt>Account</dt><dd>{{ run.account_id }}</dd><dt>Strategy</dt><dd>{{ run.strategy_name }}</dd><dt>Source</dt><dd>{{ run.source_label }}</dd><dt>Outcome</dt><dd>{{ run.outcome or run.status }}</dd><dt>Error</dt><dd>{{ run.error_message or "—" }}</dd></dl>{% if run.result %}<h2>Planned sells</h2><ul>{% for order in run.result.planned_sells %}<li>{{ order.side }} {{ order.quantity }} {{ order.symbol }}</li>{% else %}<li>None</li>{% endfor %}</ul><h2>Planned buys</h2><ul>{% for order in run.result.planned_buys %}<li>{{ order.side }} {{ order.quantity }} {{ order.symbol }}</li>{% else %}<li>None</li>{% endfor %}</ul><h2>Executed</h2><ul>{% for order in run.result.executed %}<li>{{ order.side }} {{ order.filled_quantity }} {{ order.symbol }} · {{ order.status }}</li>{% else %}<li>None</li>{% endfor %}</ul><h2>Notes</h2><ul>{% for note in run.result.notes %}<li>{{ note.text }}</li>{% else %}<li>None</li>{% endfor %}</ul>{% endif %}{% endblock %}
+{% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Run {{ run.run_id }} · Zehnlabs Rebalancer{% endblock %}
+{% block content %}
+{% call ui.page_header('Run detail', 'Run results', 'View run results.') %}
+  <a class="button button--secondary" href="/runs">Back to Runs</a>
+{% endcall %}
+
+{% if run.error_message %}{% call ui.alert('error', 'Run reported an error') %}<p>{{ run.error_message }}</p>{% endcall %}{% endif %}
+
+<section class="panel" aria-labelledby="run-summary-title">
+  <div class="panel__header"><div><h2 id="run-summary-title">{{ run.account_id }} · {{ run.strategy_name|strategy_name }}</h2><p class="mono">{{ run.run_id }}</p></div>{{ ui.status_badge(run.outcome or run.status) }}</div>
+  <dl class="detail-grid">
+    <div><dt>Account</dt><dd>{{ run.account_id }}</dd></div>
+    <div><dt>Strategy</dt><dd>{{ run.strategy_name|strategy_name }}</dd></div>
+    <div><dt>Trading mode</dt><dd>{{ run.trading_mode|upper }}</dd></div>
+    <div><dt>Run type</dt><dd>{{ run.run_mode|replace('_', ' ')|title }}</dd></div>
+    <div><dt>Source</dt><dd>{{ run.source_label }}</dd></div>
+    <div><dt>Outcome</dt><dd>{{ run.outcome or run.status }}</dd></div>
+    <div><dt>Requested</dt><dd><time datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></dd></div>
+    <div><dt>Error</dt><dd>{{ run.error_message or "—" }}</dd></div>
+  </dl>
+</section>
+
+{% if run.result %}
+<section class="order-grid section" aria-label="Order plan">
+  <article class="panel">
+    <div class="panel__header"><div><h2>Planned sells</h2><p>{% if run.run_mode == 'preview' %}Market sells that would be submitted before buys.{% else %}Market sells planned before buys.{% endif %}</p></div>{{ ui.label_badge(run.result.planned_sells|length ~ ' orders') }}</div>
+    <div class="panel__body"><ul class="order-list">{% for order in run.result.planned_sells %}<li><span class="order-list__symbol">{{ order.symbol }}</span><span class="order-list__meta">{{ order.side|upper }} {{ order.quantity }} shares</span></li>{% else %}<li><span class="muted">None</span></li>{% endfor %}</ul></div>
+  </article>
+  <article class="panel">
+    <div class="panel__header"><div><h2>Planned buys</h2><p>DAY limit buys sized after sells.</p></div>{{ ui.label_badge(run.result.planned_buys|length ~ ' orders') }}</div>
+    <div class="panel__body"><ul class="order-list">{% for order in run.result.planned_buys %}<li><span class="order-list__symbol">{{ order.symbol }}</span><span class="order-list__meta">{{ order.side|upper }} {{ order.quantity }} shares{% if order.limit_price is not none %} · limit {{ order.limit_price }}{% endif %}</span></li>{% else %}<li><span class="muted">None</span></li>{% endfor %}</ul></div>
+  </article>
+</section>
+
+<section class="panel section" aria-labelledby="executed-title">
+  <div class="panel__header"><div><h2 id="executed-title">Executed orders</h2><p>Final status read from stored broker order handles.</p></div></div>
+  <div class="panel__body"><ul class="order-list">{% for order in run.result.executed %}<li><span class="order-list__symbol">{{ order.symbol }}</span><span class="order-list__meta">{{ order.side|upper }} {{ order.filled_quantity }} filled{% if order.average_fill_price is not none %} · avg {{ order.average_fill_price }}{% endif %} · {{ order.status }}</span></li>{% else %}<li><span class="muted">None</span></li>{% endfor %}</ul></div>
+</section>
+
+<section class="panel section" aria-labelledby="notes-title">
+  <div class="panel__header"><div><h2 id="notes-title">Notes</h2><p>Calculation and execution context retained with this Run.</p></div></div>
+  <div class="panel__body"><ul>{% for note in run.result.notes %}<li>{{ note.text }}</li>{% else %}<li class="muted">None</li>{% endfor %}</ul></div>
+</section>
+{% endif %}
+{% endblock %}

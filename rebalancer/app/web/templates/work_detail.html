@@ -1,1 +1,36 @@
-{% extends "base.html" %}{% block content %}<h1>Work Item</h1><dl><dt>Account</dt><dd>{{ item.account_id }}</dd><dt>Action</dt><dd>{{ item.action }}</dd><dt>Source</dt><dd>{{ item.source }}</dd><dt>Status</dt><dd>{{ item.status }}</dd><dt>Execution</dt><dd>{% if item.source == "scheduled" %}Scheduled for {{ item.execute_at|eastern_time }} (next market open){% else %}{{ item.execute_at|eastern_time }}{% endif %}</dd><dt>Message</dt><dd>{{ item.message or "—" }}</dd></dl>{% if item.status == "pending" %}<form method="post" action="/work/{{ item.work_id }}/cancel"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Cancel pending work</button></form>{% endif %}{% if run %}<p><a href="/runs/{{ run.run_id }}">View linked Run</a></p>{% endif %}{% endblock %}
+{% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Action details · Zehnlabs Rebalancer{% endblock %}
+{% block content %}
+{% call ui.page_header('Account activity', 'Activity details', 'Review activity details.') %}
+  <a class="button button--secondary" href="/work">Back to Activity</a>
+{% endcall %}
+
+<section class="panel" aria-labelledby="work-summary-title" data-action="{{ item.action }}">
+  <div class="panel__header"><div><h2 id="work-summary-title">{{ item.account_id }} · {{ item.action|replace('_', ' ')|title }}</h2></div>{{ ui.status_badge(item.status|action_status(item.source)) }}</div>
+  <dl class="detail-grid">
+    <div><dt>Account</dt><dd>{{ item.account_id }}</dd></div>
+    <div><dt>Action</dt><dd>{{ item.action|replace('_', ' ')|title }}</dd></div>
+    <div><dt>Trigger</dt><dd>{{ item.source|action_source }}</dd></div>
+    <div><dt>Status</dt><dd>{{ item.status|action_status(item.source) }}</dd></div>
+    <div><dt>Scheduled time</dt><dd><time datetime="{{ item.execute_at }}">{{ item.execute_at|dashboard_time }}</time>{% if item.source == "scheduled" %} (next market open){% endif %}</dd></div>
+    {% if item.started_at %}<div><dt>Started</dt><dd><time datetime="{{ item.started_at }}">{{ item.started_at|dashboard_time }}</time></dd></div>{% endif %}
+    {% if item.finished_at %}<div><dt>Finished</dt><dd><time datetime="{{ item.finished_at }}">{{ item.finished_at|dashboard_time }}</time></dd></div>{% endif %}
+    <div><dt>Message</dt><dd>{{ item.message or "—" }}</dd></div>
+    <div><dt>Reference</dt><dd class="mono">{{ item.work_id }}</dd></div>
+  </dl>
+  {% if item.status == "pending" or item.status == "running" or run %}
+  <div class="panel__body cluster">
+    {% if item.status == "pending" or item.status == "running" %}<a class="button button--secondary" href="/work/{{ item.work_id }}">Refresh status</a>{% endif %}
+    {% if run %}<a class="button" href="/runs/{{ run.run_id }}">View results</a>{% endif %}
+    {% if item.status == "pending" %}
+    <form method="post" action="/work/{{ item.work_id }}/cancel">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="button--danger" type="submit">Cancel {{ item.action.value if item.action.value is defined else item.action }}</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+{% if item.status == "pending" %}<p class="panel-note muted small">Cancelling stops this pending action. It does not cancel broker orders already sent.</p>{% elif item.status == "running" %}<p class="panel-note muted small">This action continues in the background. Refresh to see the latest status.</p>{% endif %}
+{% endblock %}

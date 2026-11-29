@@ -334,51 +334,57 @@ Implement these HTML routes:
 | `POST` | `/login` | Authenticate the fixed `admin` user and rotate the session ID. |
 | `POST` | `/logout` | Revoke the current session. |
 | `GET` | `/` | Status page: mode, onboarding state, Gateway, Zehnlabs, Ably, pending work, and recent Runs. |
-| `GET` | `/onboarding` | Current wizard stage and readiness errors. |
-| `POST` | `/onboarding/discover` | Discover Accounts, Strategies, and Replacement Sets without saving. |
-| `POST` | `/onboarding/save` | Validate and atomically save the complete current-mode Account configuration. |
-| `POST` | `/onboarding/preview` | Create Preview Work Items for all enabled Accounts. |
-| `POST` | `/onboarding/finish` | Create initial rebalance Work Items only after every enabled Account has a successful Preview newer than its `updated_at`. |
-| `GET` | `/accounts` | List and edit current-mode Accounts and assignments. |
-| `POST` | `/accounts/discover` | Refresh IBKR discovery for the edit page. |
+| `GET` | `/onboarding` | Redirect authenticated users to `/accounts`; retained only for old bookmarks. |
+| `POST` | `/onboarding/discover` | Compatibility alias for Account discovery; not linked by the dashboard. |
+| `POST` | `/onboarding/save` | Compatibility alias for Account saving; not linked by the dashboard. |
+| `POST` | `/onboarding/preview` | Compatibility endpoint for existing bulk Preview receipts; not linked by the dashboard. |
+| `POST` | `/onboarding/finish` | Compatibility endpoint for existing initialization receipts; not linked by the dashboard. |
+| `GET` | `/accounts` | Show saved current-mode Accounts read-only, with explicit Add and Edit actions. |
+| `POST` | `/accounts/discover` | Discover new managed IBKR Accounts and refresh Strategy choices. |
 | `POST` | `/accounts/save` | Validate and atomically save all current-mode Account rows. |
 | `POST` | `/accounts/import` | Validate and import the current `accounts.yaml` format for migration. |
 | `GET` | `/accounts/export` | Download the current configuration in the existing `accounts.yaml` format. |
+| `GET` | `/accounts/{account_id}/edit` | Open one saved Account for editing without external discovery. |
 | `GET` | `/accounts/{account_id}/preview` | Show Preview confirmation. |
 | `POST` | `/accounts/{account_id}/preview` | Create one Preview Work Item. |
 | `GET` | `/accounts/{account_id}/rebalance` | Show Rebalance Now confirmation and whether it will run now or at next market open. |
 | `POST` | `/accounts/{account_id}/rebalance` | Create one Rebalance Work Item. |
 | `GET` | `/accounts/{account_id}/schedule` | Show next-market-open scheduling confirmation. |
 | `POST` | `/accounts/{account_id}/schedule` | Create one scheduled Rebalance Work Item. |
-| `GET` | `/work` | List pending and recent Work Items. |
-| `GET` | `/work/{work_id}` | Show status, timing, safe error, and linked Run. |
-| `POST` | `/work/{work_id}/cancel` | Cancel a pending Work Item. |
+| `GET` | `/work` | List pending and recent Account actions under the user-facing Activity label. |
+| `GET` | `/work/{work_id}` | Show action status, timing, safe error, and linked Run. |
+| `POST` | `/work/{work_id}/cancel` | Cancel a pending action. |
 | `GET` | `/runs` | Filterable Run history. |
 | `GET` | `/runs/{run_id}` | Run outcome, planned/executed orders, notes, and safe errors. |
 
 All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF; they must not change Accounts, Work Items, Runs, schedules, or broker state.
 
-### 9.2 Onboarding
+### 9.2 First-run Account setup
 
-An installation is onboarded for the current trading mode when at least one valid Account row exists for that mode and all enabled Accounts have valid assignments. The wizard must:
+An installation is ready for the current trading mode when at least one valid Account row exists for that mode and all enabled Accounts have valid assignments. There is no separate onboarding wizard. The Accounts page must:
+
+The empty Overview's `Add accounts` action submits directly to Account discovery; it must not send the user through an intermediate empty Accounts page that requires the same action again.
 
 1. show whether required environment settings are present without displaying their values;
 2. establish that Gateway is reachable and authenticated, retrieve managed IBKR Accounts, retrieve the Zehnlabs Strategy catalog, and load built-in Replacement Sets;
-3. let the user choose which discovered Accounts to store, assign a Strategy and optional Replacement Set to every chosen Account, and enable the Accounts that should trade;
-4. validate the complete submission and verify allocation access for every selected Strategy;
-5. save all current-mode Accounts atomically;
-6. Preview every enabled Account and show each result;
-7. finish only after every enabled Account Preview succeeds, then create initial rebalance work for all enabled Accounts; partial activation is not allowed.
+3. present newly discovered Accounts with constrained Strategy and optional Replacement Set dropdowns plus an `Enabled` control;
+4. validate the complete submission, verify allocation access for every selected Strategy, and save all current-mode Accounts atomically.
 
-Discovery results are transient and are not Account rows. An unselected discovered Account is not stored. Every stored Account, including a disabled Account, has a valid Strategy assignment; disabling preserves that assignment for later re-enablement.
+Discovery results are transient and are not Account rows until the user saves. Every new Account displayed by the add flow is stored when the user selects Save Accounts. Every stored Account, including a disabled Account, has a valid Strategy assignment; disabling preserves that assignment for later re-enablement.
 
-If the market is closed, the final page must show the exact next execution time with the `America/New_York` timezone and create pending work for that time. It must not claim that a rebalance already occurred.
+Saved Accounts are read-only by default. Edit explicitly unlocks one saved Account from durable state, uses the cached Strategy catalog when available, and hides Preview, Rebalance, and Schedule until the change is saved or cancelled. Opening Edit must not depend on Gateway or Zehnlabs availability. New unsaved Accounts never show those actions. Strategy controls submit the catalog slug internally but display only the catalog `long_name`, with a readable non-slug fallback for retained history.
+
+The persistent footer establishes `America/New_York` as the dashboard timezone; individual timestamps do not repeat the timezone. If the market is closed, confirmation pages show the exact next execution time and must not claim that a rebalance already occurred.
 
 ### 9.3 Day-to-day use
 
-The status page is informational. A subscriber needs to log in only to change Account assignments or enablement, request a Preview or rebalance, schedule/cancel work, or inspect detailed history.
+The status page is informational. A subscriber needs to log in only to change Account assignments or enablement, request a Preview or rebalance, schedule/cancel an action, or inspect detailed history. User-facing copy uses Account action and Activity; Work Item and submission remain internal model terms.
 
 Account saves affect future signals and Work Items. Disabling, deleting, or changing the Strategy or Replacement Set of an Account cancels its pending Work Item in the same Account-save transaction, so work can never execute with an assignment different from the one the user confirmed. A Run already in progress keeps its immutable Account snapshot; a save does not stop that Run or cancel broker orders.
+
+New Accounts, changed Strategies, and re-enabled Accounts require fresh allocation-access validation. Disabling or removing an Account and changing only its Replacement Set must remain available during a Zehnlabs outage; unchanged Strategies are not revalidated for those safety-oriented mutations.
+
+Activity lists every pending or running Account action ahead of a bounded 200-item recent terminal history. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome. Run pages show the recorded trading mode, Preview/live type, and semantic outcome color rather than inheriting meaning from the deployment's current mode.
 
 A live-trading confirmation must name the Account, Strategy, Replacement Set, action, and execution time and require an unchecked acknowledgement that the action may place orders. It must not ask the user to log in a second time. Paper confirmations must still identify the action and timing but do not require the live acknowledgement.
 
@@ -435,7 +441,7 @@ Remove these runtime file interfaces:
 - the `./data:/app/data` bind mount;
 - shell tooling whose only purpose is to write the removed manual or schedule files.
 
-Keep YAML parsing only for dashboard import/export compatibility. Import is available only when the database contains no Accounts. It accepts the existing strict `accounts.yaml` document shape, validates both trading modes as one complete set, and saves nothing until all selected Strategies pass allocation access checks. It then inserts that complete set in one transaction. Export includes all stored paper and live Accounts in the same shape and never includes deployment secrets, sessions, pending work, or Run history. Keep `accounts.yaml.example` only as the documented import/export format.
+Keep YAML parsing only for dashboard import/export compatibility. Import is available and shown only when the database contains no Accounts. Once Accounts exist, the same panel offers Export instead of an Import action that cannot succeed. Import accepts the existing strict `accounts.yaml` document shape, validates both trading modes as one complete set, and saves nothing until all selected Strategies pass allocation access checks. It then inserts that complete set in one transaction. Export includes all stored paper and live Accounts in the same shape and never includes deployment secrets, sessions, pending work, or Run history. Keep `accounts.yaml.example` only as the documented import/export format.
 
 Migration intentionally does not import `config.yaml`, scheduled JSON, manual-request files, or JSONL Run history. The new release uses the exact code defaults even if an existing subscriber changed the currently documented YAML settings. Upgrade documentation must identify this as a breaking loss of customization, require the subscriber to compare their file with the shipped defaults, and obtain their explicit acceptance before activating the new release. Existing pending schedules must be reviewed and recreated in the dashboard. Old Run files remain in the pre-upgrade backup for their remaining retention period. A manual-request file is never replayed because its execution state is ambiguous.
 
@@ -586,9 +592,11 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - Railway-mode throttling uses only valid `X-Real-IP`; missing/invalid values share the fixed unknown identity, forged `X-Forwarded-For` values are ignored, and VPS mode uses only the socket peer.
 - Authenticated HTML responses contain all required security and cache headers; CORS is not enabled.
 - Validation errors are escaped, actionable, and contain no trace, secret, SQL, or filesystem path.
-- Onboarding cannot advance past a failed readiness, assignment, allocation-access, or Preview check.
-- One failed enabled-Account Preview blocks all initial activation; no subset is submitted.
-- A valid onboarding flow stores Accounts, previews each enabled Account, and creates immediate or scheduled initial work according to the fake clock.
+- `/onboarding` redirects to `/accounts`, and no dashboard page or status copy presents a separate onboarding flow.
+- Discovery renders only new Accounts as editable, uses constrained Strategy dropdowns with long display names, and shows no Preview, Rebalance Now, or Schedule action until save succeeds.
+- Saved Accounts render read-only until Edit is selected; Edit opens without external discovery, hides trading actions, and preserves validation errors next to the correct fields.
+- Activity keeps every pending/running action visible ahead of bounded recent history, and Run outcomes use accurate success, warning, and failure semantics.
+- Saving a valid first Account makes the installation ready without automatically creating a Preview, rebalance, or other pending action.
 - A live submission without the acknowledgement is rejected without work or broker calls.
 - Repeated form submission creates one Work Item and one executor call.
 - Two independently opened forms for the same Account/action cannot create duplicate work; a Preview and rebalance may coexist but dispatch sequentially.
@@ -606,7 +614,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
   its image user and can persist settings.
 - Compose and the Railway manifest use the exact approved Gateway tag and digest.
 - Compose and Railway pass one identical `TRADING_MODE` value to both services; a Railway mode change is a staged deployment of both.
-- The production health check succeeds before onboarding and does not expose configuration.
+- The production health check succeeds before Account setup and does not expose configuration.
 - The Railway template definition or reproducible manifest contains the exact service, volume,
   variable, `secret(32)`, `RAILWAY_RUN_UID`, port, replica, teardown, restart-policy, pinned image,
   disabled auto-update, and health-check contract in section 12.3; the deployment checklist covers
@@ -617,16 +625,16 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 
 The implementation is complete only when all of these scenarios pass:
 
-1. **Fresh VPS installation:** `docker compose up` starts two containers; the dashboard is reachable at `http://localhost:18778` on the host but not through a non-loopback host address; login with `admin` and the `.env` password works; onboarding completes without editing a file.
+1. **Fresh VPS installation:** `docker compose up` starts two containers; the dashboard is reachable at `http://localhost:18778` on the host but not through a non-loopback host address; login with `admin` and the `.env` password works; broker Accounts can be added without editing a file.
 2. **Fresh Railway installation:** a manually configured reference project and a separate project
    created only from the template URL each create the two services and two volumes, use the exact
    approved image digests with auto-updates off, generate the admin password, expose only the
    dashboard through HTTPS, and preserve state across a rebalancer redeploy.
-3. **Paper onboarding:** with separately supplied paper credentials, discovery lists the managed paper Accounts and available Strategies; inaccessible Strategies cannot be saved; valid enabled Accounts Preview successfully and initial work runs now or at next market open as stated by the UI.
-4. **Day-to-day operation:** a logged-in user can Preview, rebalance, schedule, cancel pending work, enable/disable Accounts, change assignments, and inspect Run details. Repeated submissions never place duplicate work.
+3. **Paper Account setup:** with separately supplied paper credentials, discovery lists the managed paper Accounts and available Strategies; inaccessible Strategies cannot be saved; saved enabled Accounts expose Preview, Rebalance Now, and Schedule actions.
+4. **Day-to-day operation:** a logged-in user can Preview, rebalance, schedule, cancel pending actions, enable/disable Accounts, change assignments, and inspect Run details. Repeated requests never place duplicate actions.
 5. **Signal operation:** allocation signals continue to route to every enabled Account for the Strategy, produce the same trading behavior as before, write Run history to SQLite, and preserve retry-once behavior.
 6. **Restart safety:** completed state survives; pending work remains scheduled; work interrupted during process shutdown is visibly marked `interrupted` and is not replayed.
-7. **Mode change:** changing `TRADING_MODE` and redeploying activates only stored Accounts for the new mode. If none exist, the dashboard stays available and returns to onboarding for that mode.
+7. **Mode change:** changing `TRADING_MODE` and redeploying activates only stored Accounts for the new mode. If none exist, the dashboard stays available and directs the user to add Accounts for that mode.
 8. **Security:** unauthenticated, CSRF-invalid, wrong-origin, disabled-Account, wrong-mode, unacknowledged-live, and duplicate requests make no unauthorized state change or broker call; no secret appears in HTML, logs, errors, or SQLite exports.
 9. **Legacy migration:** an existing valid `accounts.yaml` can be imported through the dashboard and exported in the same format. No runtime behavior depends on that file afterward.
 10. **Regression:** the full automated suite passes and the separate paper pilot confirms the production image before the Railway button is presented as supported for live trading.

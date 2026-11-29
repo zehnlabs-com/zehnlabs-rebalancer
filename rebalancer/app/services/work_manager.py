@@ -263,7 +263,7 @@ class WorkManager:
         if result.failure_reason == FailureReason.STRATEGY_BUSY:
             self._note_no_retry(
                 result,
-                "No automatic retry was created because busy dashboard work does not retry.",
+                "No automatic retry was created because a busy dashboard action does not retry.",
             )
             return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         if result.mode == RunMode.PREVIEW:
@@ -310,16 +310,14 @@ class WorkManager:
 
     @staticmethod
     def _note_existing_retry(result: AccountRunResult, existing: WorkItem) -> None:
-        text = f"Existing pending rebalance Work Item {existing.work_id} satisfies the retry."
+        text = f"The existing scheduled rebalance {existing.work_id} satisfies the retry."
         if not any(note.text == text for note in result.notes):
             result.notes.append(NoteOut(level="info", text=text))
             result.record.notes = result.notes
 
     @staticmethod
     def _note_created_retry(result: AccountRunResult, item: WorkItem) -> None:
-        text = (
-            f"Automatic retry Work Item {item.work_id} was created for {item.execute_at}."
-        )
+        text = f"Automatic retry {item.work_id} was scheduled for {item.execute_at}."
         if not any(note.text == text for note in result.notes):
             result.notes.append(NoteOut(level="info", text=text))
             result.record.notes = result.notes
@@ -429,7 +427,9 @@ class WorkManager:
                 )
             return
         if decision != ExecutionDecision.ACCEPTED:
-            raise StateError("Trading work is disabled because durable state is unavailable.")
+            raise StateError(
+                "Account actions are unavailable because durable state is unavailable."
+            )
         completed: list[tuple[AccountRunResult, RetryDecision]] = []
         try:
             batch_id = str(uuid4())

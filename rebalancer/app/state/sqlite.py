@@ -763,7 +763,8 @@ class SQLiteState:
         *,
         statuses: Optional[Sequence[WorkStatus]] = None,
         account_id: Optional[str] = None,
-        limit: int = 200,
+        limit: Optional[int] = 200,
+        newest_first: bool = False,
     ) -> list[WorkItem]:
         clauses: list[str] = []
         values: list[object] = []
@@ -774,12 +775,21 @@ class SQLiteState:
             clauses.append("account_id = ?")
             values.append(account_id)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        values.append(limit)
+        order = (
+            "COALESCE(finished_at, started_at, created_at) DESC, work_id DESC"
+            if newest_first
+            else (
+                "execute_at, CASE action WHEN 'rebalance' THEN 0 ELSE 1 END, "
+                "created_at, work_id"
+            )
+        )
+        limit_clause = ""
+        if limit is not None:
+            values.append(limit)
+            limit_clause = " LIMIT ?"
         with self._connection() as connection:
             rows = connection.execute(
-                f"""SELECT * FROM work_items{where}
-                    ORDER BY execute_at, CASE action WHEN 'rebalance' THEN 0 ELSE 1 END,
-                             created_at, work_id LIMIT ?""",
+                f"SELECT * FROM work_items{where} ORDER BY {order}{limit_clause}",
                 tuple(values),
             ).fetchall()
             return [self._work(row) for row in rows]

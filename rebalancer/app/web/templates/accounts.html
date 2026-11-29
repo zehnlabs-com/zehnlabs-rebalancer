@@ -1,54 +1,126 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Accounts · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-<h1>Accounts</h1>
+{% call ui.page_header('Configuration', 'Accounts', 'Configure brokerage accounts and connect them to strategies.') %}
+  {% if not editable_account_ids %}
+  <form method="post" action="/accounts/discover">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">&nbsp;Add&nbsp;</button>
+  </form>
+  {% endif %}
+{% endcall %}
+
 {% if error %}
-<div class="error" role="alert">
-  <strong>Account configuration was not saved.</strong> {{ error }}
-  {% if error_summary %}<ul>{% for item in error_summary %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
-</div>
+  {% call ui.alert('error', 'Account changes were not saved') %}
+    <p>{{ error }}</p>
+    {% if error_summary %}<ul>{% for item in error_summary %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
+  {% endcall %}
 {% endif %}
-{% if message %}<div class="success" role="status">{{ message }}</div>{% endif %}
-<form method="post" action="{{ '/onboarding/discover' if onboarding else '/accounts/discover' }}">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <button>Discover managed Accounts and Strategies</button>
-</form>
-{% if discovery %}
-<p>Discovery found {{ discovery.accounts|length }} managed Account(s) and {{ discovery.strategies|length }} available Strategy choice(s). Select only the Accounts to store.</p>
-<datalist id="strategy-catalog">{% for strategy in discovery.strategies %}<option value="{{ strategy.name }}">{{ strategy.long_name }}</option>{% endfor %}</datalist>
-{% endif %}
+{% if message %}{% call ui.alert('success', 'Accounts updated') %}<p>{{ message }}</p>{% endcall %}{% endif %}
+
 <form method="post" action="{{ save_action }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="account-list">
   {% for row in rows %}
-  {% set errors = field_errors.get(row.account_id, {}) %}
-  <fieldset>
-    <legend>{{ row.account_id }}{% if row.discovered %} · discovered{% endif %}</legend>
-    {% if errors.get('account_id') %}<p id="account-error-{{ loop.index }}" class="error">Account: {{ errors.get('account_id') }}</p>{% endif %}
-    <label for="selected-{{ loop.index }}"><input id="selected-{{ loop.index }}" type="checkbox" name="selected_account_id" value="{{ row.account_id }}" {% if row.selected %}checked{% endif %} {% if errors.get('account_id') %}aria-invalid="true" aria-describedby="account-error-{{ loop.index }}"{% endif %}> Store this Account</label>
-    <label for="strategy-{{ loop.index }}">Strategy</label>
-    <input id="strategy-{{ loop.index }}" name="strategy_{{ row.account_id }}" value="{{ row.strategy_name }}" {% if discovery %}list="strategy-catalog"{% endif %} {% if errors.get('strategy_name') %}aria-invalid="true" aria-describedby="strategy-error-{{ loop.index }}"{% endif %}>
-    {% if errors.get('strategy_name') %}<p id="strategy-error-{{ loop.index }}" class="error">Strategy: {{ errors.get('strategy_name') }}</p>{% endif %}
-    <label for="replacement-{{ loop.index }}">Replacement Set</label>
-    <select id="replacement-{{ loop.index }}" name="replacement_{{ row.account_id }}" {% if errors.get('replacement_set') %}aria-invalid="true" aria-describedby="replacement-error-{{ loop.index }}"{% endif %}>
-      <option value="">None</option>
-      {% if discovery %}{% for replacement in discovery.replacement_sets %}<option value="{{ replacement.name }}" {% if row.replacement_set == replacement.name %}selected{% endif %}>{{ replacement.name }}</option>{% endfor %}
-      {% elif row.replacement_set %}<option value="{{ row.replacement_set }}" selected>{{ row.replacement_set }}</option>{% endif %}
-    </select>
-    {% if errors.get('replacement_set') %}<p id="replacement-error-{{ loop.index }}" class="error">Replacement Set: {{ errors.get('replacement_set') }}</p>{% endif %}
-    <label for="enabled-{{ loop.index }}"><input id="enabled-{{ loop.index }}" type="checkbox" name="enabled_{{ row.account_id }}" {% if row.enabled %}checked{% endif %}> Enable trading for this Account</label>
-    {% if row.selected and row.enabled %}<a href="/accounts/{{ row.account_id }}/preview">Preview</a> <a href="/accounts/{{ row.account_id }}/rebalance">Rebalance now</a> <a href="/accounts/{{ row.account_id }}/schedule">Schedule</a>{% endif %}
-  </fieldset>
-  {% else %}<p>No Accounts stored or discovered for this mode. Run discovery or import a migration document to begin.</p>{% endfor %}
-  <button>Validate and save complete Account set</button>
+    {% set errors = field_errors.get(row.account_id, {}) %}
+    {% set stored = row.account_id in stored_account_ids %}
+    {% set editing = row.account_id in editable_account_ids %}
+    <fieldset class="account-card">
+      <legend>{{ row.account_id }}</legend>
+      <div class="account-card__header">
+        <div class="account-card__identity">
+          <strong>{{ row.account_id }}</strong>
+          {% if not stored %}{{ ui.label_badge('New', 'neutral') }}{% endif %}
+          {% if row.enabled %}{{ ui.label_badge('Enabled', 'success') }}{% else %}{{ ui.label_badge('Disabled', 'warning') }}{% endif %}
+        </div>
+        <div class="cluster">
+          {% if editing %}
+            {% if stored %}<a class="button button--secondary button--small" href="/accounts">Cancel</a>{% endif %}
+          {% elif stored %}
+            <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/edit">Edit</a>
+            <a class="button button--text button--danger-text button--small" href="/accounts/{{ row.account_id }}/remove">Remove account</a>
+          {% endif %}
+        </div>
+      </div>
+      <div class="account-card__body">
+        {% if errors.get('account_id') %}<p id="account-error-{{ loop.index }}" class="field-error">Account: {{ errors.get('account_id') }}</p>{% endif %}
+        {% if editing %}
+          <input type="hidden" name="editable_account_id" value="{{ row.account_id }}">
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="strategy-{{ loop.index }}">Strategy</label>
+              <select id="strategy-{{ loop.index }}" name="strategy_{{ row.account_id }}" required {% if errors.get('strategy_name') %}aria-invalid="true" aria-describedby="strategy-error-{{ loop.index }}"{% else %}aria-describedby="strategy-help-{{ loop.index }}"{% endif %}>
+                <option value="" disabled {% if not row.strategy_name %}selected{% endif %}>Choose a Strategy</option>
+                {% if row.strategy_name and row.strategy_name not in strategy_names %}<option value="{{ row.strategy_name }}" selected>{{ row.strategy_name|strategy_name }}</option>{% endif %}
+                {% for strategy in strategies %}<option value="{{ strategy.name }}" {% if row.strategy_name == strategy.name %}selected{% endif %}>{{ strategy.long_name }}</option>{% endfor %}
+              </select>
+              {% if errors.get('strategy_name') %}<p id="strategy-error-{{ loop.index }}" class="field-error">Strategy: {{ errors.get('strategy_name') }}</p>{% else %}<p id="strategy-help-{{ loop.index }}" class="field-help">Choose the strategy this account should follow.</p>{% endif %}
+            </div>
+            <div class="form-field">
+              <label for="replacement-{{ loop.index }}">Replacement Set</label>
+              <select id="replacement-{{ loop.index }}" name="replacement_{{ row.account_id }}" {% if errors.get('replacement_set') %}aria-invalid="true" aria-describedby="replacement-error-{{ loop.index }}"{% else %}aria-describedby="replacement-help-{{ loop.index }}"{% endif %}>
+                <option value="">None</option>
+                {% if row.replacement_set and row.replacement_set not in replacement_names %}<option value="{{ row.replacement_set }}" selected>{{ row.replacement_set }}</option>{% endif %}
+                {% for replacement in replacement_sets %}<option value="{{ replacement.name }}" {% if row.replacement_set == replacement.name %}selected{% endif %}>{{ replacement.name }}</option>{% endfor %}
+              </select>
+              {% if errors.get('replacement_set') %}<p id="replacement-error-{{ loop.index }}" class="field-error">Replacement Set: {{ errors.get('replacement_set') }}</p>{% else %}<p id="replacement-help-{{ loop.index }}" class="field-help">Optional symbol substitutions for this Account.</p>{% endif %}
+            </div>
+            <div class="form-field form-field--full">
+              <label class="check-control" for="enabled-{{ loop.index }}"><input id="enabled-{{ loop.index }}" type="checkbox" name="enabled_{{ row.account_id }}" aria-describedby="enabled-help-{{ loop.index }}" {% if row.enabled %}checked{% endif %}> Enabled</label>
+              <p id="enabled-help-{{ loop.index }}" class="field-help">Enable/disable this account for future actions.</p>
+            </div>
+          </div>
+        {% else %}
+          <input type="hidden" name="strategy_{{ row.account_id }}" value="{{ row.strategy_name }}">
+          <input type="hidden" name="replacement_{{ row.account_id }}" value="{{ row.replacement_set or '' }}">
+          {% if row.enabled %}<input type="hidden" name="enabled_{{ row.account_id }}" value="on">{% endif %}
+          <dl class="account-summary">
+            <div><dt>Strategy</dt><dd>{{ row.strategy_name|strategy_name }}</dd></div>
+            <div><dt>Replacement Set</dt><dd>{{ row.replacement_set or "None" }}</dd></div>
+            <div><dt>Status</dt><dd>{{ "Enabled" if row.enabled else "Disabled" }}</dd></div>
+          </dl>
+        {% endif %}
+
+        {% if stored and row.enabled and not editing %}
+        <div class="account-card__actions" aria-label="Actions for Account {{ row.account_id }}">
+          <a class="button button--small" href="/accounts/{{ row.account_id }}/preview">Preview</a>
+          <a class="button button--secondary button--small" href="/accounts/{{ row.account_id }}/rebalance">Rebalance</a>
+          <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/schedule">Schedule</a>
+        </div>
+        {% endif %}
+      </div>
+    </fieldset>
+  {% else %}
+    <div class="panel">
+      {% call ui.empty_state('No Accounts for this mode', 'Add a broker Account or import an Account file to begin.') %}{% endcall %}
+    </div>
+  {% endfor %}
+  </div>
+  {% if editable_account_ids %}
+  {% if editing_saved_accounts %}<p class="muted small">Saving changes cancels pending previews and rebalances for the edited Account. Broker orders already sent are not cancelled.</p>{% endif %}
+  <div class="form-actions">{% if adding_accounts %}<a class="button button--secondary" href="/accounts">Cancel</a>{% endif %}<button type="submit">&nbsp;Save&nbsp;</button></div>
+  {% endif %}
 </form>
-{% if onboarding %}
-<h2>Continue onboarding</h2>
-<form method="post" action="/onboarding/preview"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="request_token" value="{{ preview_token }}"><button>Preview all enabled Accounts</button></form>
-<h3>Confirm initial rebalance work</h3>
-{% for confirmation in initial_confirmations %}
-<dl><dt>Account</dt><dd>{{ confirmation.account.account_id }}</dd><dt>Strategy</dt><dd>{{ confirmation.account.strategy_name }}</dd><dt>Replacement Set</dt><dd>{{ confirmation.account.replacement_set or "None" }}</dd><dt>Action</dt><dd>Initial rebalance</dd><dt>Execution</dt><dd>{{ confirmation.execute_at|eastern_time }}{% if confirmation.scheduled %} (next configured XNYS time){% else %} (now){% endif %}</dd></dl>
-{% else %}<p>No enabled Accounts are ready for initial rebalance work.</p>{% endfor %}
-<form method="post" action="/onboarding/finish"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="request_token" value="{{ finish_token }}">{% if live_ack_required %}<label><input type="checkbox" name="live_acknowledgement" required> I understand this initial action may place live broker orders for the Accounts and times shown above.</label>{% endif %}<button>Finish and create initial rebalance work</button></form>
+
+{% if not editable_account_ids %}
+<details class="migration-tools panel section">
+  <summary>Import / Export</summary>
+  <div class="migration-tools__body stack">
+    {% if stored_account_ids %}
+    <p class="muted small">Download an Account settings backup for this installation.</p>
+    <div class="form-actions"><a class="button button--secondary" href="/accounts/export">Export accounts</a></div>
+    {% else %}
+    <p class="muted small">Import Account settings from another rebalancer installation.</p>
+    <form method="post" action="/accounts/import" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        <div class="form-field"><label for="account-yaml">Account file (.yaml)</label><input id="account-yaml" type="file" name="file" accept=".yaml,.yml" required></div>
+      </div>
+      <div class="form-actions"><button type="submit">Import accounts</button></div>
+    </form>
+    {% endif %}
+  </div>
+</details>
 {% endif %}
-<form method="post" action="/accounts/import" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label>Legacy Account YAML <input type="file" name="file" accept=".yaml,.yml" required></label><button>Import</button></form>
-<p><a href="/accounts/export">Export all Account configuration</a></p>
 {% endblock %}

@@ -24,6 +24,8 @@ The Rebalancer turns a Strategy's target weights for one Account into whole-shar
 
 **Work Item**: A durable dashboard/initial/scheduled/retry request. Its action is `preview` or `rebalance`. Signals do not create Work Items.
 
+**Dashboard action**: The user-facing name for a Work Item. The dashboard uses “Activity,” “action,” and “pending action”; “Work Item” and “submission” remain internal terms only.
+
 **Run record**: The typed investigation detail stored losslessly with the Run in SQLite for 30 days.
 
 **Weight**: A fraction of Strategy capital outside the fixed reserve.

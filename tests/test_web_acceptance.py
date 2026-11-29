@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from app.accounts import AccountConfig, AccountRegistry, export_accounts_yaml, parse_accounts_yaml
+from app.allocations import StrategyCatalogEntry
 from app.application import RebalancerApplication
 from app.results import (
     AccountRunResult,
@@ -34,9 +35,16 @@ from app.services.account_manager import (
 )
 from app.services.strategy_executor import ExecutionDecision
 from app.services.work_manager import WorkManager
-from app.presentation import format_eastern_time
+from app.presentation import format_dashboard_time
 from app.settings import RuntimeSettings
-from app.state.models import RunStart, WebSession, WorkSource, WorkStatus, utc_now_text
+from app.state.models import (
+    RunStart,
+    WebSession,
+    WorkItem,
+    WorkSource,
+    WorkStatus,
+    utc_now_text,
+)
 from app.state.sqlite import SQLiteState
 from app.web.app import create_web_app
 from app.web.auth import AuthenticationService, COOKIE_NAME
@@ -52,20 +60,6 @@ def _hidden(response, name: str) -> str:
     if match is None:
         raise AssertionError(f"missing hidden field {name!r}")
     return match.group(1)
-
-
-def _form_hidden(response, action: str, name: str) -> str:
-    form = re.search(
-        rf'<form[^>]*action="{re.escape(action)}"[^>]*>(.*?)</form>',
-        response.text,
-        re.DOTALL,
-    )
-    if form is None:
-        raise AssertionError(f"missing form action {action!r}")
-    field = re.search(rf'name="{name}" value="([^"]+)"', form.group(1))
-    if field is None:
-        raise AssertionError(f"missing hidden field {name!r} in form {action!r}")
-    return field.group(1)
 
 
 def _request(*, peer: str, headers: list[tuple[bytes, bytes]]) -> Request:
@@ -137,7 +131,14 @@ class FakeAccountManager:
         self.discovery_calls += 1
         if self.discovery_error is not None:
             raise self.discovery_error
-        return DiscoveryResult(accounts=(ACCOUNT_ID,), strategies=(), replacement_sets=())
+        return DiscoveryResult(
+            accounts=(ACCOUNT_ID,),
+            strategies=(
+                StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
+                StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
+            ),
+            replacement_sets=(),
+        )
 
     async def save(self, accounts) -> AccountSaveResult:
         if self.save_error is not None:
@@ -411,7 +412,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             f"/accounts/{ACCOUNT_ID}/preview",
             f"/accounts/{ACCOUNT_ID}/rebalance",
             f"/accounts/{ACCOUNT_ID}/schedule",
+            f"/accounts/{ACCOUNT_ID}/remove",
+            f"/accounts/{ACCOUNT_ID}/edit",
             "/accounts/export",
+            f"/accounts/{ACCOUNT_ID}/remove",
             "/work",
             "/work/submissions/not-a-submission-id",
             "/work/not-a-work-id",
@@ -433,6 +437,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             "/accounts/discover",
             "/accounts/save",
             "/accounts/import",
+            f"/accounts/{ACCOUNT_ID}/remove",
             f"/accounts/{ACCOUNT_ID}/preview",
             f"/accounts/{ACCOUNT_ID}/rebalance",
             f"/accounts/{ACCOUNT_ID}/schedule",
@@ -467,13 +472,16 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         status = client.get("/")
         self.assertIn("Gateway", status.text)
         self.assertIn("Zehnlabs", status.text)
-        self.assertIn("Ably", status.text)
+        self.assertIn("Strategy signals", status.text)
+        self.assertNotIn("Ably", status.text)
+        self.assertIn("New requests can be submitted", status.text)
+        self.assertNotIn("Submissions are available", status.text)
 
     def test_readiness_states_are_specific_and_safe(self):
         client, _ = self.harness.login()
         initial = client.get("/")
         self.assertIn("unverified", initial.text)
-        self.assertIn("ZEHNLABS_API_KEY is missing", initial.text)
+        self.assertIn("Zehnlabs API key is missing", initial.text)
 
         self.harness.accounts.gateway_readiness = ExternalReadiness(
             state=ReadinessState.UNAVAILABLE,
@@ -518,6 +526,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             f"/accounts/{ACCOUNT_ID}/preview",
             f"/accounts/{ACCOUNT_ID}/rebalance",
             f"/accounts/{ACCOUNT_ID}/schedule",
+            f"/accounts/{ACCOUNT_ID}/edit",
             "/accounts/export",
             "/work",
             f"/work/submissions/{preview.submission_id}",
@@ -542,6 +551,18 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(self.harness.executor.broker_calls, before_broker_calls)
         self.assertEqual(self.harness.accounts.discovery_calls, before_discovery_calls)
+
+    def test_edit_opens_locally_without_account_discovery(self):
+        client, _ = self.harness.login()
+        self.harness.accounts.discovery_error = RuntimeError("synthetic outage")
+
+        edit = client.get(f"/accounts/{ACCOUNT_ID}/edit")
+
+        self.assertEqual(edit.status_code, 200)
+        self.assertIn("Save changes", edit.text)
+        self.assertIn("Strategy One", edit.text)
+        self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", edit.text)
+        self.assertEqual(self.harness.accounts.discovery_calls, 0)
 
     def test_cross_session_csrf_and_cross_origin_posts_create_no_work(self):
         first, first_csrf = self.harness.login()
@@ -603,37 +624,12 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         finally:
             empty.close()
 
-    def test_immediate_onboarding_confirmation_says_now_on_both_pages(self):
-        client, csrf_token = self.harness.login()
-        expected_time = format_eastern_time(self.harness.clock.now())
+    def test_onboarding_redirects_to_account_management(self):
+        client, _csrf_token = self.harness.login()
+        response = client.get("/onboarding", follow_redirects=False)
 
-        onboarding = client.get("/onboarding")
-        for expected in (
-            ACCOUNT_ID,
-            "strategy-one",
-            "Replacement Set",
-            expected_time,
-            "(now)",
-        ):
-            self.assertIn(expected, onboarding.text)
-        self.assertNotIn("as soon as XNYS is open", onboarding.text)
-
-        saved = client.post(
-            "/onboarding/save",
-            data={
-                "csrf_token": csrf_token,
-                "selected_account_id": ACCOUNT_ID,
-                f"enabled_{ACCOUNT_ID}": "on",
-                f"strategy_{ACCOUNT_ID}": "strategy-one",
-            },
-            headers={"Origin": ORIGIN},
-        )
-
-        self.assertEqual(saved.status_code, 200)
-        self.assertIn("Continue onboarding", saved.text)
-        self.assertIn(expected_time, saved.text)
-        self.assertIn("(now)", saved.text)
-        self.assertNotIn("as soon as XNYS is open", saved.text)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/accounts")
 
     def test_duplicate_submission_is_idempotent_or_links_to_existing_receipt(self):
         client, csrf_token = self.harness.login()
@@ -680,11 +676,16 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         try:
             client, csrf_token = closed.login()
             confirmation = client.get(f"/accounts/{ACCOUNT_ID}/rebalance")
-            expected_time = format_eastern_time(
+            expected_time = format_dashboard_time(
                 closed.clock.next_scheduled_run(closed.clock.now())
             )
             self.assertIn(expected_time, confirmation.text)
             self.assertIn("next market open", confirmation.text)
+            self.assertIn(
+                "Rebalance will run at the next market open shown below.",
+                confirmation.text,
+            )
+            self.assertEqual(confirmation.text.count("America/New_York"), 1)
             submitted = client.post(
                 f"/accounts/{ACCOUNT_ID}/rebalance",
                 data={
@@ -698,7 +699,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             item = closed.state.list_work_items(limit=1)[0]
             self.assertEqual(item.source, WorkSource.SCHEDULED)
             receipt = client.get(submitted.headers["location"])
-            self.assertIn("Scheduled for", receipt.text)
+            self.assertIn("Scheduled time", receipt.text)
             self.assertIn(expected_time, receipt.text)
             self.assertIn("next market open", receipt.text)
         finally:
@@ -733,6 +734,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn(ACCOUNT_ID, receipt.text)
         self.assertIn("rebalance", receipt.text)
         self.assertIn("pending", receipt.text)
+        self.assertIn("Cancel rebalance", receipt.text)
+        self.assertNotIn("Work Item", receipt.text)
 
         cancelled = client.post(
             f"/work/{rebalance_id}/cancel",
@@ -750,6 +753,48 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             client.get(f"/work/{rebalance_id}").text,
         )
         self.assertEqual(self.harness.executor.broker_calls, 0)
+
+    def test_activity_keeps_pending_actions_ahead_of_bounded_history(self):
+        for index in range(205):
+            token = f"historical-action-{index}"
+            item = WorkItem(
+                work_id=token,
+                submission_id=f"submission-{index}",
+                account_id=ACCOUNT_ID,
+                action=WorkAction.PREVIEW,
+                source=WorkSource.DASHBOARD,
+                status=WorkStatus.PENDING,
+                execute_at=f"2026-01-{(index % 28) + 1:02d}T15:00:00.000000Z",
+                request_token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_at=f"2026-01-{(index % 28) + 1:02d}T14:00:00.000000Z",
+            )
+            self.harness.state.create_work_item(item)
+            self.harness.state.cancel_work_item(item.work_id, "Historical action")
+
+        pending = self.harness.application.submit_work(
+            ACCOUNT_ID,
+            WorkAction.PREVIEW,
+            "current-pending-action",
+        ).item
+
+        activity = self.harness.application.list_work()
+
+        self.assertEqual(activity[0].work_id, pending.work_id)
+        self.assertEqual(len(activity), 201)
+
+    def test_run_views_distinguish_outcome_mode_and_preview_order_language(self):
+        run_id = self.harness.record_successful_preview()
+        client, _ = self.harness.login()
+
+        listing = client.get("/runs")
+        detail = client.get(f"/runs/{run_id}")
+
+        self.assertIn('data-status="previewed"', listing.text)
+        self.assertIn("PAPER · Preview", listing.text)
+        self.assertIn("Trading mode", detail.text)
+        self.assertIn("Run type", detail.text)
+        self.assertIn("Market sells that would be submitted before buys.", detail.text)
+        self.assertNotIn("Market sells submitted before buys.", detail.text)
 
     def test_preview_and_rebalance_dispatch_sequentially_in_priority_order(self):
         self.harness.application.submit_work(
@@ -913,8 +958,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.harness.state.replace_accounts("paper", accounts)
         self.harness.registry.refresh(accounts, "paper")
         client, csrf = self.harness.login()
-        page = client.get("/onboarding")
-        token = _form_hidden(page, "/onboarding/preview", "request_token")
+        token = "two-account-preview"
 
         first = client.post(
             "/onboarding/preview",
@@ -1015,8 +1059,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.harness.record_successful_preview()
         self.harness.record_successful_preview(second_account)
         client, csrf = self.harness.login()
-        page = client.get("/onboarding")
-        token = _form_hidden(page, "/onboarding/finish", "request_token")
+        token = "initial-actions-first-token"
         first = client.post(
             "/onboarding/finish",
             data={"csrf_token": csrf, "request_token": token},
@@ -1025,10 +1068,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(first.status_code, 303)
         asyncio.run(self.harness.work.dispatch_due())
-        replay_page = client.get("/onboarding")
-        replay_token = _form_hidden(
-            replay_page, "/onboarding/finish", "request_token"
-        )
+        replay_token = "initial-actions-second-token"
         self.assertNotEqual(replay_token, token)
         replay = client.post(
             "/onboarding/finish",
@@ -1056,14 +1096,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
     def test_pruned_initial_work_keeps_archived_submission_receipt(self):
         self.harness.record_successful_preview()
         client, csrf = self.harness.login()
-        page = client.get("/onboarding")
         first = client.post(
             "/onboarding/finish",
             data={
                 "csrf_token": csrf,
-                "request_token": _form_hidden(
-                    page, "/onboarding/finish", "request_token"
-                ),
+                "request_token": "archived-initial-actions",
             },
             headers={"Origin": ORIGIN},
             follow_redirects=False,
@@ -1078,18 +1115,15 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         archived = client.get(first.headers["location"])
 
         self.assertEqual(archived.status_code, 200)
-        self.assertIn("Current Work and Run history has expired", archived.text)
+        self.assertIn("Current action and Run history has expired", archived.text)
         self.assertIn(ACCOUNT_ID, archived.text)
         self.assertIn("History expired", archived.text)
 
-        replay_page = client.get("/onboarding")
         replay = client.post(
             "/onboarding/finish",
             data={
                 "csrf_token": csrf,
-                "request_token": _form_hidden(
-                    replay_page, "/onboarding/finish", "request_token"
-                ),
+                "request_token": "archived-initial-actions-replay",
             },
             headers={"Origin": ORIGIN},
             follow_redirects=False,
@@ -1101,14 +1135,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
     def test_real_account_configuration_change_requires_new_preview_and_initialization(self):
         self.harness.record_successful_preview()
         client, csrf = self.harness.login()
-        page = client.get("/onboarding")
         first = client.post(
             "/onboarding/finish",
             data={
                 "csrf_token": csrf,
-                "request_token": _form_hidden(
-                    page, "/onboarding/finish", "request_token"
-                ),
+                "request_token": "configuration-initial-actions",
             },
             headers={"Origin": ORIGIN},
             follow_redirects=False,
@@ -1121,14 +1152,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.harness.state.replace_accounts("paper", [changed], now=changed_at)
         self.harness.registry.refresh([changed], "paper")
 
-        blocked_page = client.get("/onboarding")
         blocked = client.post(
             "/onboarding/finish",
             data={
                 "csrf_token": csrf,
-                "request_token": _form_hidden(
-                    blocked_page, "/onboarding/finish", "request_token"
-                ),
+                "request_token": "configuration-blocked-actions",
             },
             headers={"Origin": ORIGIN},
             follow_redirects=False,
@@ -1138,14 +1166,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         self.harness.clock.current = changed_at + timedelta(minutes=1)
         self.harness.record_successful_preview(changed, run_id="changed-preview")
-        ready_page = client.get("/onboarding")
         second = client.post(
             "/onboarding/finish",
             data={
                 "csrf_token": csrf,
-                "request_token": _form_hidden(
-                    ready_page, "/onboarding/finish", "request_token"
-                ),
+                "request_token": "configuration-ready-actions",
             },
             headers={"Origin": ORIGIN},
             follow_redirects=False,
@@ -1164,36 +1189,18 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         closed = DashboardHarness(market_open=False)
         try:
             client, csrf = closed.login()
-            page = client.get("/onboarding")
             next_run = utc_now_text(
                 closed.clock.next_scheduled_run(closed.clock.now())
             )
-            expected_time = format_eastern_time(next_run)
-            self.assertIn(expected_time, page.text)
-            self.assertIn("(next configured XNYS time)", page.text)
-            self.assertNotIn("(now)", page.text)
-
-            saved = client.post(
-                "/onboarding/save",
-                data={
-                    "csrf_token": csrf,
-                    "selected_account_id": ACCOUNT_ID,
-                    f"enabled_{ACCOUNT_ID}": "on",
-                    f"strategy_{ACCOUNT_ID}": "strategy-one",
-                },
-                headers={"Origin": ORIGIN},
-            )
-            self.assertEqual(saved.status_code, 200)
-            self.assertIn(expected_time, saved.text)
-            self.assertIn("(next configured XNYS time)", saved.text)
-            self.assertNotIn("(now)", saved.text)
-
+            expected_time = format_dashboard_time(next_run)
             closed.record_successful_preview()
-            token = _form_hidden(saved, "/onboarding/finish", "request_token")
 
             response = client.post(
                 "/onboarding/finish",
-                data={"csrf_token": csrf, "request_token": token},
+                data={
+                    "csrf_token": csrf,
+                    "request_token": "closed-market-initial-actions",
+                },
                 headers={"Origin": ORIGIN},
                 follow_redirects=False,
             )
@@ -1210,17 +1217,42 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         finally:
             closed.close()
 
-    def test_onboarding_status_follows_current_mode_accounts(self):
+    def test_account_status_follows_current_mode_accounts(self):
         client, _csrf = self.harness.login()
         before = client.get("/")
-        self.assertIn("Onboarding: complete", before.text)
+        self.assertIn("Accounts are configured", before.text)
 
         self.harness.state.replace_accounts("paper", [])
         self.harness.registry.refresh([], "paper")
 
         after = client.get("/")
-        self.assertIn("Onboarding: required", after.text)
-        self.assertIn('href="/onboarding"', after.text)
+        self.assertIn("Add at least one Account", after.text)
+        self.assertIn('action="/accounts/discover"', after.text)
+        self.assertIn(">&nbsp;Add&nbsp;</button>", after.text)
+        self.assertNotIn("Go to Accounts", after.text)
+        self.assertNotIn("onboarding", after.text.lower())
+
+    def test_empty_overview_add_accounts_starts_discovery_directly(self):
+        fresh = DashboardHarness(include_account=False)
+        try:
+            client, csrf = fresh.login()
+            overview = client.get("/")
+
+            self.assertIn('action="/accounts/discover"', overview.text)
+            discovered = client.post(
+                "/accounts/discover",
+                data={"csrf_token": csrf},
+                headers={"Origin": ORIGIN},
+            )
+
+            self.assertEqual(discovered.status_code, 200)
+            self.assertIn("Accounts found", discovered.text)
+            self.assertEqual(discovered.text.count(">Cancel</a>"), 1)
+            self.assertNotIn("Import / Export", discovered.text)
+            self.assertIn("Choose a Strategy", discovered.text)
+            self.assertNotIn(">&nbsp;Add&nbsp;</button>", discovered.text)
+        finally:
+            fresh.close()
 
     def test_unknown_submission_is_404_without_state_leak(self):
         client, _csrf = self.harness.login()
@@ -1241,6 +1273,31 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.text, "Not found.")
         self.assertEqual(self.harness.state.list_work_items(limit=200), before)
+
+    def test_account_removal_is_explicit_and_confirmed(self):
+        client, csrf = self.harness.login()
+        accounts = client.get("/accounts")
+        self.assertNotIn("Store this Account", accounts.text)
+        self.assertIn("Edit", accounts.text)
+        self.assertNotIn("Save accounts", accounts.text)
+        self.assertIn("Remove account", accounts.text)
+
+        confirmation = client.get(f"/accounts/{ACCOUNT_ID}/remove")
+        self.assertEqual(confirmation.status_code, 200)
+        self.assertIn("This stops future rebalancing", confirmation.text)
+        self.assertIn("cancels its pending previews and rebalances", confirmation.text)
+        self.assertNotIn("Keep account", confirmation.text)
+        self.assertIn(ACCOUNT_ID, confirmation.text)
+
+        removed = client.post(
+            f"/accounts/{ACCOUNT_ID}/remove",
+            data={"csrf_token": csrf},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(removed.status_code, 200)
+        self.assertIn(f"Account {ACCOUNT_ID} removed.", removed.text)
+        self.assertEqual(self.harness.state.list_accounts(), [])
+        self.assertEqual(self.harness.executor.broker_calls, 0)
 
     def test_account_save_recalculates_after_pending_work_is_cancelled(self):
         class RecordingScheduler:
@@ -1269,22 +1326,26 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             [],
         )
 
-    def test_full_onboarding_flow_saves_previews_and_creates_initial_work(self):
+    def test_first_run_requires_only_adding_an_account(self):
         fresh = DashboardHarness(include_account=False)
         try:
             client, csrf_token = fresh.login()
             discovery = client.post(
-                "/onboarding/discover",
+                "/accounts/discover",
                 data={"csrf_token": csrf_token},
                 headers={"Origin": ORIGIN},
             )
             self.assertEqual(discovery.status_code, 200)
+            self.assertIn("Choose a Strategy", discovery.text)
+            self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", discovery.text)
+            self.assertNotIn(f"/accounts/{ACCOUNT_ID}/rebalance", discovery.text)
+            self.assertNotIn(f"/accounts/{ACCOUNT_ID}/schedule", discovery.text)
 
             saved = client.post(
-                "/onboarding/save",
+                "/accounts/save",
                 data={
                     "csrf_token": csrf_token,
-                    "selected_account_id": ACCOUNT_ID,
+                    "editable_account_id": ACCOUNT_ID,
                     f"enabled_{ACCOUNT_ID}": "on",
                     f"strategy_{ACCOUNT_ID}": "strategy-one",
                 },
@@ -1295,46 +1356,14 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
                 [account.account_id for account in fresh.state.list_accounts("paper")],
                 [ACCOUNT_ID],
             )
+            self.assertIn(f"/accounts/{ACCOUNT_ID}/preview", saved.text)
+            self.assertIn("Strategy One", saved.text)
+            self.assertEqual(fresh.state.list_work_items(limit=200), [])
+            self.assertEqual(fresh.state.list_runs(limit=1), [])
 
-            onboarding = client.get("/onboarding")
-            preview = client.post(
-                "/onboarding/preview",
-                data={
-                    "csrf_token": _hidden(onboarding, "csrf_token"),
-                    "request_token": _form_hidden(
-                        onboarding, "/onboarding/preview", "request_token"
-                    ),
-                },
-                headers={"Origin": ORIGIN},
-                follow_redirects=False,
-            )
-            self.assertEqual(preview.status_code, 303)
-            asyncio.run(fresh.work.dispatch_due())
-            self.assertEqual(fresh.executor.place_calls, 0)
-            self.assertEqual(fresh.executor.cancel_calls, 0)
-            self.assertEqual(fresh.state.list_runs(limit=1)[0].outcome, RunOutcome.PREVIEWED)
-
-            finish_page = client.get("/onboarding")
-            finished = client.post(
-                "/onboarding/finish",
-                data={
-                    "csrf_token": _hidden(finish_page, "csrf_token"),
-                    "request_token": _form_hidden(
-                        finish_page, "/onboarding/finish", "request_token"
-                    ),
-                },
-                headers={"Origin": ORIGIN},
-                follow_redirects=False,
-            )
-            self.assertEqual(finished.status_code, 303)
-            pending = [
-                item
-                for item in fresh.state.list_work_items(limit=200)
-                if item.status == WorkStatus.PENDING
-            ]
-            self.assertEqual(len(pending), 1)
-            self.assertEqual(pending[0].action, WorkAction.REBALANCE)
-            self.assertEqual(pending[0].source, WorkSource.INITIAL)
+            overview = client.get("/")
+            self.assertIn("Accounts are configured", overview.text)
+            self.assertNotIn("onboarding", overview.text.lower())
         finally:
             fresh.close()
 
@@ -1506,17 +1535,13 @@ class DashboardDeploymentSecurityTests(unittest.TestCase):
         finally:
             harness.close()
 
-    def test_live_onboarding_finish_requires_ack_and_paper_does_not(self):
+    def test_legacy_initial_action_endpoint_keeps_live_acknowledgement(self):
         live = DashboardHarness(trading_mode="live")
         paper = DashboardHarness(trading_mode="paper")
         try:
             live.record_successful_preview()
             client, csrf = live.login()
-            page = client.get("/onboarding")
-            self.assertIn(ACCOUNT_ID, page.text)
-            self.assertIn("Initial rebalance", page.text)
-            self.assertIn("live broker orders", page.text)
-            token = _form_hidden(page, "/onboarding/finish", "request_token")
+            token = "live-initial-actions"
             rejected = client.post(
                 "/onboarding/finish",
                 data={"csrf_token": csrf, "request_token": token},
@@ -1539,15 +1564,11 @@ class DashboardDeploymentSecurityTests(unittest.TestCase):
 
             paper.record_successful_preview()
             paper_client, paper_csrf = paper.login()
-            paper_page = paper_client.get("/onboarding")
-            self.assertNotIn("live broker orders", paper_page.text)
             paper_result = paper_client.post(
                 "/onboarding/finish",
                 data={
                     "csrf_token": paper_csrf,
-                    "request_token": _form_hidden(
-                        paper_page, "/onboarding/finish", "request_token"
-                    ),
+                    "request_token": "paper-initial-actions",
                 },
                 headers={"Origin": ORIGIN},
                 follow_redirects=False,

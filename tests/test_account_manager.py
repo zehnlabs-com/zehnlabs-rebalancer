@@ -104,12 +104,48 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.degraded_error)
 
     @patch("app.services.account_manager.AllocationsClient", FakeAllocationsClient)
+    async def test_disable_and_remove_do_not_require_revalidating_unchanged_strategies(self):
+        account = AccountConfig(
+            account_id="U100001", type="paper", strategy_name="strategy-one"
+        )
+        await self.manager.save([account])
+        FakeAllocationsClient.calls = []
+        FakeAllocationsClient.fail = True
+
+        disabled = account.model_copy(update={"enabled": False})
+        await self.manager.save([disabled])
+        await self.manager.save([])
+
+        self.assertEqual(FakeAllocationsClient.calls, [])
+        self.assertEqual(self.state.list_accounts("paper"), [])
+
+    @patch("app.services.account_manager.AllocationsClient", FakeAllocationsClient)
+    async def test_reenabling_an_account_revalidates_its_strategy(self):
+        account = AccountConfig(
+            account_id="U100001",
+            type="paper",
+            enabled=False,
+            strategy_name="strategy-one",
+        )
+        await self.manager.save([account])
+        FakeAllocationsClient.calls = []
+        FakeAllocationsClient.fail = True
+
+        with self.assertRaisesRegex(ValueError, "could not be validated"):
+            await self.manager.save([account.model_copy(update={"enabled": True})])
+
+        self.assertEqual(FakeAllocationsClient.calls, ["strategy-one"])
+        self.assertEqual(self.state.list_accounts("paper"), [account])
+
+    @patch("app.services.account_manager.AllocationsClient", FakeAllocationsClient)
     async def test_failed_validation_changes_nothing_and_redacts_upstream(self):
         FakeAllocationsClient.fail = True
         account = AccountConfig(
             account_id="U100001", type="paper", strategy_name="strategy-one"
         )
-        with self.assertRaisesRegex(ValueError, "Strategy 'strategy-one' could not be validated") as caught:
+        with self.assertRaisesRegex(
+            ValueError, "Strategy 'Strategy One' could not be validated"
+        ) as caught:
             await self.manager.save([account])
         self.assertNotIn("secret upstream body", str(caught.exception))
         self.assertEqual(self.state.list_accounts(), [])

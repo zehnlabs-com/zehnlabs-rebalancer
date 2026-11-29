@@ -1,1 +1,8 @@
-{% extends "base.html" %}{% block content %}<h1>Request could not be completed</h1><div class="error" role="alert">{{ message }}</div>{% if link_href %}<p><a href="{{ link_href }}">{{ link_text }}</a></p>{% endif %}{% endblock %}
+{% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Request failed · Zehnlabs Rebalancer{% endblock %}
+{% block content %}
+{% call ui.page_header('Unable to continue', 'Request could not be completed', 'Check Activity before trying again; the request may already have started.') %}{% endcall %}
+{% call ui.alert('error', 'Action not completed') %}<p>{{ message }}</p>{% endcall %}
+<div class="cluster">{% if link_href %}<a class="button" href="{{ link_href }}">{{ link_text }}</a>{% endif %}<a class="button button--secondary" href="/">Return to overview</a></div>
+{% endblock %}

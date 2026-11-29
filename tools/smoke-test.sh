@@ -201,7 +201,7 @@ state.create_work_item(
 # fork pool with an unreachable synthetic endpoint and produces a safe terminal Run.
 start_container
 wait_for_ready
-wait_for_work_status completed
+wait_for_work_status Finished
 
 # ProcessPoolExecutor children are real fork workers. They inherit appuser but
 # must not retain the listener or open the parent's short-lived SQLite connections.
@@ -252,4 +252,4 @@ assert any(run.status == RunStatus.TERMINAL for run in s.list_runs(account_id="U
 
 start_container
 wait_for_ready
-wait_for_work_status completed
+wait_for_work_status Finished

@@ -287,8 +287,8 @@ later tests use that same manifest.
    credentials and other secrets directly into Railway, and start in `paper` mode. The template's
    `${{secret(32)}}` function is not available in this manually assembled project.
 6. Deploy both services and approve IBKR authentication when prompted.
-7. Retrieve the configured dashboard password from Railway, log in as `admin`, complete onboarding,
-   discover the paper Accounts and Strategies, and verify allocation access.
+7. Retrieve the configured dashboard password from Railway, log in as `admin`, add the paper
+   Accounts, choose their Strategies, and verify allocation access.
 8. Run Previews and paper rebalances covering materially different Strategies and holdings. Inspect
    both the dashboard evidence and IBKR paper orders.
 9. Redeploy and restart the services. Confirm SQLite state and Gateway settings survive, unfinished
@@ -320,7 +320,7 @@ not waived because the VPS pilot passed.
 6. **Owner:** Enter a fresh set of paper secrets as a subscriber would. Do not copy project-level
    variables or registry credentials from the reference project.
 7. Confirm Railway generated a new revealable dashboard password, then repeat the fresh-install,
-   login, onboarding, persistence, networking, and paper trading acceptance checks. Confirm both
+   login, Account setup, persistence, networking, and paper trading acceptance checks. Confirm both
    services expose Railway's backup controls; the destructive
    restore drill is performed in the reference project.
 8. Delete and redeploy the clean test project once more from the template URL to prove the result is

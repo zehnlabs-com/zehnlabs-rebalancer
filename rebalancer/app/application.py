@@ -8,6 +8,8 @@ from typing import Optional, Sequence
 from pydantic import BaseModel, ConfigDict
 
 from .accounts import AccountConfig
+from .allocations import StrategyCatalogEntry
+from .presentation import format_strategy_name
 from .results import RunOutcome, RunSource, WorkAction
 from .services.account_manager import (
     AccountManager,
@@ -15,6 +17,7 @@ from .services.account_manager import (
     DiscoveryResult,
     ExternalReadiness,
     ReadinessState,
+    ReplacementSetInfo,
 )
 from .services.strategy_executor import StrategyExecutor
 from .services.work_manager import WorkManager
@@ -119,7 +122,7 @@ class RebalancerApplication:
                 message=(
                     "Zehnlabs API-key access has not been verified."
                     if self.settings.zehnlabs_api_key.strip()
-                    else "ZEHNLABS_API_KEY is missing."
+                    else "Zehnlabs API key is missing."
                 ),
             ),
         )
@@ -127,17 +130,17 @@ class RebalancerApplication:
         if subscriber_status.ably_connected:
             ably = ExternalReadiness(
                 state=ReadinessState.READY,
-                message="Ably Signal subscriptions are connected.",
+                message="Strategy signal subscriptions are connected.",
             )
         elif subscriber_error or self.accounts.degraded_error:
             ably = ExternalReadiness(
                 state=ReadinessState.DEGRADED,
-                message="Ably Signal subscriptions are degraded and will retry automatically.",
+                message="Strategy signal subscriptions are degraded and will retry automatically.",
             )
         else:
             ably = ExternalReadiness(
                 state=ReadinessState.UNVERIFIED,
-                message="Ably connectivity has not been verified.",
+                message="Strategy signal connectivity has not been verified.",
             )
         return DashboardStatus(
             trading_mode=self.settings.trading_mode,
@@ -184,6 +187,22 @@ class RebalancerApplication:
 
     def list_accounts(self) -> list[AccountConfig]:
         return self.state.list_accounts(self.settings.trading_mode)
+
+    def strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
+        catalog = getattr(self.accounts, "strategy_catalog", None)
+        return tuple(catalog()) if catalog is not None else ()
+
+    def replacement_sets(self) -> tuple[ReplacementSetInfo, ...]:
+        replacements = getattr(self.accounts, "replacement_sets", None)
+        return tuple(replacements()) if replacements is not None else ()
+
+    def strategy_display_name(self, strategy_name: str) -> str:
+        formatter = getattr(self.accounts, "strategy_display_name", None)
+        return (
+            formatter(strategy_name)
+            if formatter is not None
+            else format_strategy_name(strategy_name)
+        )
 
     def submit_work(
         self,
@@ -300,7 +319,20 @@ class RebalancerApplication:
         return self.work.cancel(work_id)
 
     def list_work(self) -> list[WorkItem]:
-        return self.state.list_work_items(limit=200)
+        active = self.state.list_work_items(
+            statuses=(WorkStatus.PENDING, WorkStatus.RUNNING),
+            limit=None,
+        )
+        recent = self.state.list_work_items(
+            statuses=(
+                WorkStatus.COMPLETED,
+                WorkStatus.CANCELLED,
+                WorkStatus.INTERRUPTED,
+            ),
+            limit=200,
+            newest_first=True,
+        )
+        return [*active, *recent]
 
     def get_work(self, work_id: str) -> Optional[WorkItem]:
         return self.state.get_work_item(work_id)

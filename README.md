@@ -40,11 +40,11 @@ A failed planning Run retains the Account and price inputs collected before the 
    settings directory. The long-running Gateway container still runs as the
    stock image's unprivileged user.
 
-3. Open `http://localhost:18778`, log in as `admin`, and complete onboarding. The supplied Compose file binds the dashboard, Gateway API ports, and VNC to host loopback. It does not expose them on a public interface.
+3. Open `http://localhost:18778`, log in as `admin`, and add your broker Accounts. The supplied Compose file binds the dashboard, Gateway API ports, and VNC to host loopback. It does not expose them on a public interface.
 
 For a remote VPS, reach the dashboard through an SSH tunnel, private VPN, or a separately configured HTTPS reverse proxy. Do not publish its plain HTTP port.
 
-Onboarding discovers managed IBKR Accounts and available Strategies, validates every assignment, stores the complete Account set in SQLite, Previews every enabled Account, and only then offers initial rebalance work. No `accounts.yaml` or `config.yaml` edit is part of normal operation.
+Account setup discovers managed IBKR Accounts and available Strategies, validates every assignment, and stores the complete Account set in SQLite. Preview and rebalance actions are available after an Account is saved. No `accounts.yaml` or `config.yaml` edit is part of normal operation.
 
 See [Docker operations](docs/docker.md) for backups, upgrades, and multi-instance port settings.
 
@@ -79,9 +79,9 @@ Railway provides backup tooling; templates do not guarantee that backup schedule
 
 ## Dashboard operations
 
-The dashboard is the management interface on both platforms. It supports Account discovery and assignment, Preview, immediate or next-open rebalance, pending-work cancellation, enablement changes, and 30-day Run history. A one-time import/export path preserves the legacy `accounts.yaml` document shape.
+The dashboard is the management interface on both platforms. It supports Account discovery and assignment, Preview, immediate or next-open rebalance, pending-action cancellation, enablement changes, and 30-day Run history. The Activity page keeps pending actions ahead of recent history and presents durable internal Work Items in user-facing language. Account import is offered only on an empty installation; Export remains available afterward and preserves the `accounts.yaml` document shape.
 
-A Preview never places or cancels orders. Live confirmations name the Account, Strategy, Replacement Set, action, and execution time and require an explicit acknowledgement. Cancelling pending work or disabling an Account does not cancel broker orders already submitted by a running Run.
+A Preview never places or cancels orders. Live confirmations name the Account, Strategy, Replacement Set, action, and execution time and require an explicit acknowledgement. Disabling, removing, or changing an Account cancels its pending previews and rebalances. It does not stop a Run already in progress or cancel broker orders already submitted by that Run.
 
 The fixed username is `admin`. Rotating `DASHBOARD_ADMIN_PASSWORD` and restarting `rebalancer` invalidates every old dashboard session.
 

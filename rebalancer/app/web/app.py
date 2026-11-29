@@ -12,7 +12,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from ..application import RebalancerApplication
-from ..presentation import format_eastern_time
+from ..presentation import (
+    format_action_source,
+    format_action_status,
+    format_dashboard_time,
+    format_eastern_time,
+    format_strategy_name,
+)
 from .auth import AuthenticationService
 from .routes import build_router
 
@@ -56,6 +62,12 @@ def create_web_app(
     )
     templates = Jinja2Templates(directory=str(_WEB_ROOT / "templates"))
     templates.env.filters["eastern_time"] = format_eastern_time
+    templates.env.filters["dashboard_time"] = format_dashboard_time
+    templates.env.filters["action_source"] = format_action_source
+    templates.env.filters["action_status"] = format_action_status
+    templates.env.filters["strategy_name"] = getattr(
+        application, "strategy_display_name", format_strategy_name
+    )
     app.mount("/static", StaticFiles(directory=str(_WEB_ROOT / "static")), name="static")
 
     @app.middleware("http")

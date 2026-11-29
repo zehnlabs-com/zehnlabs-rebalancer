@@ -249,7 +249,7 @@ class DashboardSecurityTests(unittest.TestCase):
             connection.close()
 
 
-class OnboardingRouteTests(unittest.TestCase):
+class AccountRouteTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -277,23 +277,31 @@ class OnboardingRouteTests(unittest.TestCase):
         )
         self.assertEqual(logged_in.status_code, 303)
 
-    def test_fresh_discovery_renders_selectable_rows_and_save_parses_selection(self):
-        onboarding = self.client.get("/onboarding")
+    def test_fresh_discovery_saves_rendered_accounts_without_an_opt_in_checkbox(self):
+        accounts = self.client.get("/accounts")
         discovered = self.client.post(
-            "/onboarding/discover",
-            data={"csrf_token": csrf(onboarding)},
+            "/accounts/discover",
+            data={"csrf_token": csrf(accounts)},
             headers={"Origin": ORIGIN},
         )
         self.assertEqual(discovered.status_code, 200)
-        self.assertIn('name="selected_account_id" value="U300001"', discovered.text)
+        self.assertNotIn("Store this Account", discovered.text)
+        self.assertIn("Save accounts", discovered.text)
+        self.assertNotIn(">&nbsp;Add&nbsp;</button>", discovered.text)
+        self.assertIn("<select", discovered.text)
+        self.assertNotIn("strategy-catalog", discovered.text)
+        self.assertIn("Strategy One", discovered.text)
         self.assertIn('value="strategy-one"', discovered.text)
+        self.assertNotIn('/accounts/U300001/preview', discovered.text)
+        self.assertNotIn('/accounts/U300001/rebalance', discovered.text)
+        self.assertNotIn('/accounts/U300001/schedule', discovered.text)
         self.assertEqual(self.application.saved, [])
 
         saved = self.client.post(
-            "/onboarding/save",
+            "/accounts/save",
             data={
                 "csrf_token": csrf(discovered),
-                "selected_account_id": "U300001",
+                "editable_account_id": "U300001",
                 "strategy_U300001": "strategy-one",
                 "replacement_U300001": "ira",
                 "enabled_U300001": "on",
@@ -305,6 +313,31 @@ class OnboardingRouteTests(unittest.TestCase):
         self.assertEqual(self.application.saved[0].account_id, "U300001")
         self.assertEqual(self.application.saved[0].strategy_name, "strategy-one")
         self.assertEqual(self.application.saved[0].replacement_set, "ira")
+        self.assertIn('/accounts/U300001/preview', saved.text)
+
+    def test_onboarding_redirects_and_saved_accounts_require_explicit_edit(self):
+        redirect = self.client.get("/onboarding", follow_redirects=False)
+        self.assertEqual(redirect.status_code, 303)
+        self.assertEqual(redirect.headers["location"], "/accounts")
+
+        self.application.saved = [
+            SimpleNamespace(
+                account_id="U300001",
+                enabled=True,
+                strategy_name="strategy-one",
+                replacement_set=None,
+            )
+        ]
+        accounts = self.client.get("/accounts")
+        self.assertIn("Strategy One", accounts.text)
+        self.assertIn('href="/accounts/U300001/edit">Edit</a>', accounts.text)
+        self.assertNotIn("Save changes", accounts.text)
+        self.assertNotIn('name="strategy_U300001" required', accounts.text)
+
+        editing = self.client.get("/accounts/U300001/edit")
+        self.assertIn("Save changes", editing.text)
+        self.assertIn('name="strategy_U300001" required', editing.text)
+        self.assertNotIn('/accounts/U300001/preview', editing.text)
 
     def test_authenticated_export_and_logout_redirect_are_not_cacheable(self):
         exported = self.client.get("/accounts/export")

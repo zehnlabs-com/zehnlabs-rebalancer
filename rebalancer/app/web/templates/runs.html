@@ -1,36 +1,51 @@
 {% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Runs · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-<h1>Run history</h1>
-<form method="get" action="/runs">
-  <label>Account <input name="account_id" value="{{ filters.account_id }}"></label>
-  <label>Outcome
-    <select name="outcome">
-      <option value="">All outcomes</option>
-      {% for outcome in outcomes %}<option value="{{ outcome }}"{% if filters.outcome == outcome %} selected{% endif %}>{{ outcome }}</option>{% endfor %}
-    </select>
-  </label>
-  <label>Source
-    <select name="source">
-      <option value="">All sources</option>
-      {% for value, label in sources %}<option value="{{ value }}"{% if filters.source == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
-    </select>
-  </label>
-  <label>Date on or after <input type="date" name="since" value="{{ filters.since }}"></label>
+{% call ui.page_header('Audit trail', 'Run history', 'View recent runs.') %}{% endcall %}
+
+<form class="filter-form" method="get" action="/runs" aria-label="Filter Run history">
+  <div class="form-field"><label for="run-account">Account</label><input id="run-account" name="account_id" value="{{ filters.account_id }}" placeholder="Account ID"></div>
+  <div class="form-field"><label for="run-outcome">Outcome</label><select id="run-outcome" name="outcome"><option value="">All outcomes</option>{% for outcome in outcomes %}<option value="{{ outcome }}"{% if filters.outcome == outcome %} selected{% endif %}>{{ outcome|replace('_', ' ')|title }}</option>{% endfor %}</select></div>
+  <div class="form-field"><label for="run-source">Source</label><select id="run-source" name="source"><option value="">All sources</option>{% for value, label in sources %}<option value="{{ value }}"{% if filters.source == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <div class="form-field"><label for="run-since">Date on or after</label><input id="run-since" type="date" name="since" value="{{ filters.since }}"></div>
   <button type="submit">Filter Runs</button>
 </form>
-<table>
-  <thead><tr><th>Requested</th><th>Account</th><th>Source</th><th>Status</th><th>Outcome</th></tr></thead>
-  <tbody>
-  {% for run in runs %}
-    <tr><td>{{ run.requested_at }}</td><td><a href="/runs/{{ run.run_id }}">{{ run.account_id }}</a></td><td>{{ run.source_label }}</td><td>{{ run.status }}</td><td>{{ run.outcome or "—" }}</td></tr>
+
+{% if runs %}
+<div class="table-shell" role="region" tabindex="0" aria-label="Run history table">
+  <table class="data-table">
+    <caption class="visually-hidden">Filtered Run history</caption>
+    <thead><tr><th scope="col">Requested</th><th scope="col">Account</th><th scope="col">Run</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+    {% for run in runs %}
+      <tr>
+        <td><time class="table-primary mono" datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></td>
+        <td><a href="/runs/{{ run.run_id }}">{{ run.account_id }}</a><span class="table-secondary mono">{{ run.run_id }}</span></td>
+        <td>{{ run.trading_mode|upper }} · {{ run.run_mode|replace('_', ' ')|title }}</td>
+        <td>{{ run.source_label }}</td>
+        <td>{{ ui.status_badge(run.status) }}</td>
+        <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="panel">
+  {% if has_filters %}
+    {% call ui.empty_state('No Runs match these filters', 'Adjust or clear the filters to see other results.') %}<a class="button button--secondary" href="/runs">Clear filters</a>{% endcall %}
   {% else %}
-    <tr><td colspan="5">No Runs.</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
-<nav aria-label="Run history pages">
-  {% if previous_url %}<a href="{{ previous_url }}">Previous</a>{% endif %}
-  <span>Page {{ page_number }}</span>
-  {% if next_url %}<a href="{{ next_url }}">Next</a>{% endif %}
+    {% call ui.empty_state('No Runs yet', 'Preview or rebalance an enabled Account to create a Run.') %}<a class="button" href="/accounts">View Accounts</a>{% endcall %}
+  {% endif %}
+</div>
+{% endif %}
+
+{% if runs or previous_url or next_url %}
+<nav class="pagination" aria-label="Run history pages">
+  {% if previous_url %}<a class="button button--secondary button--small" href="{{ previous_url }}">Previous</a>{% endif %}
+  <span class="pagination__label">Page {{ page_number }}</span>
+  {% if next_url %}<a class="button button--secondary button--small" href="{{ next_url }}">Next</a>{% endif %}
 </nav>
+{% endif %}
 {% endblock %}

@@ -10,7 +10,7 @@ A Work submission is the durable identity of one dashboard form submission. Bulk
 
 Workers capture Account state, reserve, and price evidence before invoking the whole-share planner. These inputs survive a solver failure in the typed Run record.
 
-The dashboard is always started. Missing Accounts or unavailable Gateway/Zehnlabs/Ably dependencies appear as onboarding or degraded readiness rather than terminating the web process. `/healthz` checks the responsive event loop and SQLite only.
+The dashboard is always started. A new installation directs the user to add Accounts; unavailable Gateway/Zehnlabs/Ably dependencies appear as readiness errors rather than terminating the web process. `/healthz` checks the responsive event loop and SQLite only. The UI calls durable Work Items Account actions and groups them under Activity, with every pending/running action shown before bounded recent history; internal model and database names remain unchanged. Opening a saved Account for editing is a local read and remains available during external outages; validation is required for new, changed-Strategy, or re-enabled Accounts.
 
 Signals execute through the same typed application services used by dashboard work. A Signal that collides with its Strategy's active Run keeps the established log-and-drop behavior. Durable dashboard/scheduled work instead finishes once with `STRATEGY_BUSY` and no broker call.
 
