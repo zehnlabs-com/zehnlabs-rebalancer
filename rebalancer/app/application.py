@@ -90,6 +90,7 @@ class RebalancerApplication:
         self.work = work
         self.executor = executor
         self.accepting_mutations = True
+        self._discovered_account_ids: Optional[frozenset[str]] = None
 
     async def status(self) -> DashboardStatus:
         subscriber_status = await self.accounts.subscriber_status()
@@ -166,7 +167,15 @@ class RebalancerApplication:
 
     async def discover(self) -> DiscoveryResult:
         self._require_mutations()
-        return await self.accounts.discover()
+        result = await self.accounts.discover()
+        self._discovered_account_ids = frozenset(result.accounts)
+        return result
+
+    def has_accounts_available_to_add(self) -> Optional[bool]:
+        if self._discovered_account_ids is None:
+            return None
+        stored = {account.account_id for account in self.list_accounts()}
+        return bool(self._discovered_account_ids - stored)
 
     async def replace_accounts(
         self, accounts: Sequence[AccountConfig]

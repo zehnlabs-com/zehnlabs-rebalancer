@@ -6,8 +6,8 @@
 
 {% if error %}{% call ui.alert('error', 'Account was not removed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 
-{% call ui.alert('warning', 'This stops future rebalancing') %}
-  <p>Removing this Account cancels its pending previews and rebalances. It does not change broker positions or cancel orders already sent to the broker.</p>
+{% call ui.alert('warning', 'CAUTION') %}
+  <p>Removing this account cancels future actions. It does not change positions in your brokerage account.</p>
 {% endcall %}
 
 <section class="panel" aria-labelledby="remove-account-title">

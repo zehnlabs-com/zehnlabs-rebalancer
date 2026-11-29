@@ -564,6 +564,25 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", edit.text)
         self.assertEqual(self.harness.accounts.discovery_calls, 0)
 
+    def test_add_is_disabled_after_discovery_finds_no_new_accounts(self):
+        client, csrf_token = self.harness.login()
+
+        discovered = client.post(
+            "/accounts/discover",
+            data={"csrf_token": csrf_token},
+            headers={"Origin": ORIGIN},
+        )
+        reloaded = client.get("/accounts")
+
+        for response in (discovered, reloaded):
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(
+                'title="No accounts available to add"', response.text
+            )
+            self.assertIn(
+                '<button type="submit" disabled>Add</button>', response.text
+            )
+
     def test_cross_session_csrf_and_cross_origin_posts_create_no_work(self):
         first, first_csrf = self.harness.login()
         second, _ = self.harness.login()
@@ -1300,6 +1319,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(removed.status_code, 200)
         self.assertIn(f"Account {ACCOUNT_ID} removed.", removed.text)
+        self.assertIn('<button type="submit">Add</button>', removed.text)
+        self.assertNotIn('<button type="submit" disabled>Add</button>', removed.text)
         self.assertEqual(self.harness.state.list_accounts(), [])
         self.assertEqual(self.harness.executor.broker_calls, 0)
 

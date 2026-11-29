@@ -6,7 +6,13 @@
   {% if not editable_account_ids %}
   <form method="post" action="/accounts/discover">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if add_accounts_disabled %}
+    <span class="disabled-button" title="No accounts available to add">
+      <button type="submit" disabled>Add</button>
+    </span>
+    {% else %}
     <button type="submit">Add</button>
+    {% endif %}
   </form>
   {% endif %}
 {% endcall %}

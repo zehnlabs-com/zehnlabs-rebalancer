@@ -198,12 +198,20 @@ def build_router(
             if discovery is not None
             else tuple(getattr(application, "replacement_sets", lambda: ())())
         )
+        accounts_available_to_add = (
+            any(account_id not in stored for account_id in discovered)
+            if discovery is not None
+            else getattr(
+                application, "has_accounts_available_to_add", lambda: None
+            )()
+        )
         return {
             "rows": rows,
             "stored_account_ids": frozenset(stored),
             "editable_account_ids": editable,
             "adding_accounts": any(account_id not in stored for account_id in editable),
             "editing_saved_accounts": any(account_id in stored for account_id in editable),
+            "add_accounts_disabled": accounts_available_to_add is False,
             "discovery": discovery,
             "strategies": strategy_catalog,
             "strategy_names": frozenset(strategy.name for strategy in strategy_catalog),

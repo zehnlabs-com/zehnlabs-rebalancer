@@ -35,6 +35,7 @@ class ManagementFakeApplication(FakeApplication):
     def __init__(self, state, settings):
         super().__init__(state, settings)
         self.saved = []
+        self.discovered_account_ids = None
 
     async def status(self):
         return SimpleNamespace(
@@ -45,13 +46,15 @@ class ManagementFakeApplication(FakeApplication):
         )
 
     async def discover(self):
-        return DiscoveryResult(
+        result = DiscoveryResult(
             accounts=("U300001",),
             strategies=(
                 StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
             ),
             replacement_sets=(ReplacementSetInfo(name="ira", rules=1),),
         )
+        self.discovered_account_ids = frozenset(result.accounts)
+        return result
 
     async def replace_accounts(self, accounts):
         self.saved = list(accounts)
@@ -59,6 +62,12 @@ class ManagementFakeApplication(FakeApplication):
 
     def list_accounts(self):
         return list(self.saved)
+
+    def has_accounts_available_to_add(self):
+        if self.discovered_account_ids is None:
+            return None
+        stored = {account.account_id for account in self.saved}
+        return bool(self.discovered_account_ids - stored)
 
     def export_accounts(self):
         return "accounts: []\n"
@@ -314,6 +323,30 @@ class AccountRouteTests(unittest.TestCase):
         self.assertEqual(self.application.saved[0].strategy_name, "strategy-one")
         self.assertEqual(self.application.saved[0].replacement_set, "ira")
         self.assertIn('/accounts/U300001/preview', saved.text)
+
+    def test_discovery_disables_add_when_all_available_accounts_are_saved(self):
+        self.application.saved = [
+            SimpleNamespace(
+                account_id="U300001",
+                enabled=True,
+                strategy_name="strategy-one",
+                replacement_set=None,
+            )
+        ]
+        accounts = self.client.get("/accounts")
+
+        discovered = self.client.post(
+            "/accounts/discover",
+            data={"csrf_token": csrf(accounts)},
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertEqual(discovered.status_code, 200)
+        reloaded = self.client.get("/accounts")
+        self.assertIn(
+            'title="No accounts available to add"', reloaded.text
+        )
+        self.assertIn('<button type="submit" disabled>Add</button>', reloaded.text)
 
     def test_onboarding_redirects_and_saved_accounts_require_explicit_edit(self):
         redirect = self.client.get("/onboarding", follow_redirects=False)

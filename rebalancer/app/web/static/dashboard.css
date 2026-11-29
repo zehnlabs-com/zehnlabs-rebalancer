@@ -365,7 +365,20 @@ p:last-child, ul:last-child, ol:last-child, dl:last-child { margin-bottom: 0; }
 .button--danger-text { color: var(--danger); }
 .button--danger-text:hover { background: var(--danger-bg); color: #991b1b; }
 .button--small { min-height: 2.35rem; padding: 0.48rem 0.78rem; font-size: 0.84rem; }
-.button[aria-disabled="true"], button:disabled { cursor: not-allowed; opacity: 0.52; }
+.disabled-button { display: inline-flex; cursor: not-allowed; }
+.disabled-button > button:disabled { pointer-events: none; }
+
+.button[aria-disabled="true"],
+button:disabled,
+button:not(.quiet-button):disabled:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-subtle);
+  box-shadow: none;
+  color: var(--muted-light);
+  cursor: not-allowed;
+  opacity: 1;
+  transform: none;
+}
 
 .card, .panel {
   border: 1px solid var(--border);
