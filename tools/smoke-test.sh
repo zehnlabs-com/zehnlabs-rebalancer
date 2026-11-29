@@ -46,13 +46,18 @@ docker volume create "$volume" >/dev/null
 export MSYS_NO_PATHCONV=1
 
 start_container() {
+  local dashboard_password="${1:-}"
+  local password_environment=()
+  if [ -n "$dashboard_password" ]; then
+    password_environment=(-e "DASHBOARD_ADMIN_PASSWORD=${dashboard_password}")
+  fi
   docker run -d --name "$container" \
     -p "127.0.0.1:${host_port}:18778" \
-    -e PORT=18778 \
+    -e DASHBOARD_PORT=18778 \
     -e TRADING_MODE=paper \
-    -e DASHBOARD_ADMIN_PASSWORD=validation-dashboard-password-32 \
+    "${password_environment[@]}" \
     -e ZEHNLABS_API_KEY=smoke-not-a-real-key \
-    -e ALLOCATIONS_BASE_URL=http://127.0.0.1:1/api/v1/strategies \
+    -e ZEHNLABS_API_BASE_URL=http://127.0.0.1:1/api/v1/strategies \
     -v "${volume}:/app/state" \
     "$image" >/dev/null
 }
@@ -147,9 +152,15 @@ for path, marker in (("/accounts", "U900001"), ("/runs", "U900001")):
 PY
 }
 
-start_container
+start_container replace-with-a-unique-random-password
 wait_for_ready
 run_host_python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${host_port}/login', timeout=5).read()"
+docker logs "$container" 2>&1 | grep -F "DASHBOARD_ADMIN_PASSWORD is missing or unsafe; dashboard login is disabled."
+
+docker stop --time 30 "$container" >/dev/null
+docker rm "$container" >/dev/null
+start_container validation-dashboard-password-32
+wait_for_ready
 
 # PID 1 is the Python application after gosu's exec; it must not be root.
 uid="$(docker exec "$container" sh -c "awk '/^Uid:/{print \$2}' /proc/1/status")"
@@ -199,7 +210,7 @@ state.create_work_item(
 
 # The shortly delayed Preview lets Uvicorn bind first, then exercises the real
 # fork pool with an unreachable synthetic endpoint and produces a safe terminal Run.
-start_container
+start_container validation-dashboard-password-32
 wait_for_ready
 wait_for_work_status Finished
 
@@ -250,6 +261,6 @@ assert s.get_work_item("smoke-work").status == WorkStatus.COMPLETED
 assert any(run.status == RunStatus.TERMINAL for run in s.list_runs(account_id="U900001"))
 '
 
-start_container
+start_container validation-dashboard-password-32
 wait_for_ready
 wait_for_work_status Finished

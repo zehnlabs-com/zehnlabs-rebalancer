@@ -121,8 +121,10 @@ class FakeAccountManager:
         self.subscriber = FakeSubscriber()
         self.degraded_error = None
         self.discovery_calls = 0
+        self.catalog_refresh_calls = 0
         self.discovery_error: Exception | None = None
         self.save_error: Exception | None = None
+        self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
 
     async def subscriber_status(self):
         return SimpleNamespace(ably_connected=False)
@@ -139,6 +141,17 @@ class FakeAccountManager:
             ),
             replacement_sets=(),
         )
+
+    async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
+        self.catalog_refresh_calls += 1
+        self._strategy_catalog = (
+            StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
+            StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
+        )
+        return self._strategy_catalog
+
+    def strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
+        return self._strategy_catalog
 
     async def save(self, accounts) -> AccountSaveResult:
         if self.save_error is not None:
@@ -563,6 +576,30 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("Strategy One", edit.text)
         self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", edit.text)
         self.assertEqual(self.harness.accounts.discovery_calls, 0)
+
+    def test_edit_can_change_to_another_available_strategy(self):
+        client, csrf_token = self.harness.login()
+
+        edit = client.get(f"/accounts/{ACCOUNT_ID}/edit")
+        saved = client.post(
+            "/accounts/save",
+            data={
+                "csrf_token": csrf_token,
+                "editable_account_id": ACCOUNT_ID,
+                f"strategy_{ACCOUNT_ID}": "strategy-two",
+                f"replacement_{ACCOUNT_ID}": "",
+                f"enabled_{ACCOUNT_ID}": "on",
+            },
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertIn('value="strategy-two"', edit.text)
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 1)
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(
+            self.harness.state.list_accounts("paper")[0].strategy_name,
+            "strategy-two",
+        )
 
     def test_add_is_disabled_after_discovery_finds_no_new_accounts(self):
         client, csrf_token = self.harness.login()

@@ -50,7 +50,7 @@ Accounts, Work Items, Runs, sessions, and login throttles live in SQLite. `accou
 
 ## Configuration
 
-`AppConfig()` contains immutable validated defaults. There is no YAML loader or global `get_config()`. Environment-backed `RuntimeSettings` carries deployment choices and secrets. Missing external operational credentials must leave the dashboard usable; an unsafe dashboard password, invalid `TRADING_MODE`/`PORT`, or unusable SQLite is startup-fatal.
+`AppConfig()` contains immutable validated defaults. There is no YAML loader or global `get_config()`. Environment-backed `RuntimeSettings` carries deployment choices and secrets. Missing external operational credentials must leave the dashboard usable. A missing or unsafe dashboard password logs an error and disables login; invalid `TRADING_MODE`/`DASHBOARD_PORT` or unusable SQLite is startup-fatal.
 
 ## Commands
 

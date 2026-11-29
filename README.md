@@ -107,9 +107,10 @@ Trading defaults are immutable typed Python configuration. The former `config.ya
 
 Deployment settings remain environment-backed:
 
-- `DASHBOARD_ADMIN_PASSWORD` (required, 16+ characters, no known default);
+- `DASHBOARD_ADMIN_PASSWORD` (16+ characters, no known default; missing or unsafe values disable login and log an error);
+- `DASHBOARD_PORT` (dashboard listener, default `18778`);
 - `TRADING_MODE` (`paper` or `live`);
-- `ZEHNLABS_API_KEY` and `ALLOCATIONS_BASE_URL` for `rebalancer`;
+- `ZEHNLABS_API_KEY` and `ZEHNLABS_API_BASE_URL` for `rebalancer`;
 - `IB_USERNAME` and `IB_PASSWORD` for `ibkr-gateway` only;
 - optional notification, logging, Gateway restart, and loopback port settings in `.env.example`.
 

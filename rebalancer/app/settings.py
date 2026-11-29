@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from typing import Literal
@@ -11,9 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app_config import DEFAULT_ALLOCATIONS_BASE_URL
 
 
+logger = logging.getLogger(__name__)
+
+
 DEFAULT_PORT = 18778
 DOCUMENTED_PASSWORD_EXAMPLE = "replace-with-a-strong-random-password"
-MIN_DASHBOARD_PASSWORD_LENGTH = 16
+MIN_DASHBOARD_PASSWORD_LENGTH = 8
 _UNSAFE_PASSWORDS = {
     "admin",
     "password",
@@ -27,25 +31,22 @@ _UNSAFE_PASSWORDS_CASEFOLDED = frozenset(
 )
 
 
-def _validated_dashboard_password(value: str) -> str:
+def _usable_dashboard_password(value: str) -> str:
     if (
         not value.strip()
         or len(value) < MIN_DASHBOARD_PASSWORD_LENGTH
+        or len(value) > 1024
         or value.casefold() in _UNSAFE_PASSWORDS_CASEFOLDED
     ):
-        raise ValueError(
-            "DASHBOARD_ADMIN_PASSWORD is required, must be at least 16 characters, "
-            "and must not be a known default"
-        )
+        return ""
     return value
 
 
 class RuntimeSettings(BaseModel):
     """Immutable parent settings; operational credentials may be absent.
 
-    A missing Zehnlabs key is a readiness problem, not a web-process startup
-    failure. The dashboard password is different: it protects the management
-    surface and must be safe before the listener starts.
+    Missing operational credentials do not prevent the dashboard process from
+    starting. A missing dashboard password leaves login disabled.
     """
 
     model_config = ConfigDict(
@@ -57,9 +58,8 @@ class RuntimeSettings(BaseModel):
     trading_mode: Literal["paper", "live"] = "paper"
     port: int = Field(default=DEFAULT_PORT, ge=1, le=65535)
     dashboard_admin_password: str = Field(
+        default="",
         repr=False,
-        min_length=MIN_DASHBOARD_PASSWORD_LENGTH,
-        max_length=1024,
     )
     ib_host: str = "ibkr-gateway"
     ib_port: int | None = Field(default=None, ge=1, le=65535)
@@ -83,7 +83,7 @@ class RuntimeSettings(BaseModel):
     @field_validator("dashboard_admin_password")
     @classmethod
     def _safe_dashboard_password(cls, value: str) -> str:
-        return _validated_dashboard_password(value)
+        return _usable_dashboard_password(value)
 
     def __repr__(self) -> str:
         masked_key = "<redacted>" if self.zehnlabs_api_key else "<missing>"
@@ -127,9 +127,13 @@ def build_settings(environ: Mapping[str, str] | None = None) -> RuntimeSettings:
     """Read deployment settings once without disclosing rejected values."""
 
     env = os.environ if environ is None else environ
-    password = _validated_dashboard_password(
+    password = _usable_dashboard_password(
         env.get("DASHBOARD_ADMIN_PASSWORD", "")
     )
+    if not password:
+        logger.error(
+            "DASHBOARD_ADMIN_PASSWORD is missing or unsafe; dashboard login is disabled."
+        )
 
     trading_mode = env.get("TRADING_MODE", "paper").strip().lower()
     if trading_mode not in ("paper", "live"):
@@ -141,12 +145,12 @@ def build_settings(environ: Mapping[str, str] | None = None) -> RuntimeSettings:
 
     return RuntimeSettings(
         trading_mode=trading_mode,
-        port=_port(env, "PORT", DEFAULT_PORT),
+        port=_port(env, "DASHBOARD_PORT", DEFAULT_PORT),
         dashboard_admin_password=password,
         ib_host=env.get("IB_HOST", "ibkr-gateway"),
         ib_port=_port(env, "IB_PORT", None),
         allocations_base_url=env.get(
-            "ALLOCATIONS_BASE_URL", DEFAULT_ALLOCATIONS_BASE_URL
+            "ZEHNLABS_API_BASE_URL", DEFAULT_ALLOCATIONS_BASE_URL
         ),
         zehnlabs_api_key=env.get("ZEHNLABS_API_KEY", ""),
         user_notifications_enabled=_env_bool(

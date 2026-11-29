@@ -60,7 +60,7 @@ Do not put SQL, allocation validation, subscription changes, scheduling decision
 
 ## 4. Process lifecycle
 
-`python -m app.main` must start Uvicorn on `0.0.0.0:$PORT` with exactly one worker. `PORT` is an integer deployment setting whose default is `18778`; the Compose deployment sets it to `18778`, while Railway may inject it. FastAPI's lifespan must own the application lifecycle:
+`python -m app.main` must start Uvicorn on `0.0.0.0:$DASHBOARD_PORT` with exactly one worker. `DASHBOARD_PORT` is an integer deployment setting whose default is `18778`; the Compose deployment sets it to `18778`. FastAPI's lifespan must own the application lifecycle:
 
 1. Construct the immutable application configuration and environment-backed runtime settings.
 2. Open `/app/state/rebalancer.db`, apply schema migrations, enable foreign keys, and run `PRAGMA quick_check`.
@@ -74,7 +74,7 @@ Do not put SQL, allocation validation, subscription changes, scheduling decision
 
 Uvicorn must remain the only signal handler. The application must expose explicit non-blocking `start()` and idempotent `stop()` lifecycle methods so FastAPI can own startup and shutdown.
 
-The dashboard must remain usable when IBKR Gateway is unavailable, IBKR authentication is incomplete, the Zehnlabs key is missing or invalid, or no Accounts are configured. Those conditions must appear as actionable readiness errors instead of terminating the web process. A missing or unsafe dashboard password, invalid `TRADING_MODE` or `PORT`, and an unavailable, unmigratable, or corrupt SQLite database are startup failures. Runtime settings must therefore represent missing operational credentials without using them until the related operation is requested.
+The dashboard must remain usable when IBKR Gateway is unavailable, IBKR authentication is incomplete, the Zehnlabs key is missing or invalid, the dashboard password is missing or unusable, or no Accounts are configured. Those conditions must not terminate the web process. A missing or unusable dashboard password logs an error and leaves every dashboard login disabled. Invalid `TRADING_MODE` or `DASHBOARD_PORT` and an unavailable, unmigratable, or corrupt SQLite database are startup failures. Runtime settings must therefore represent missing operational credentials without using them until the related operation is requested.
 
 ## 5. Configuration and secrets
 
@@ -88,13 +88,13 @@ These application defaults are not editable in the dashboard.
 
 ### 5.2 Environment variables
 
-Keep all current environment variables that remain relevant to the two containers. Add one required variable:
+Keep all current environment variables that remain relevant to the two containers. Add one dashboard credential:
 
 - `DASHBOARD_ADMIN_PASSWORD`: password for the fixed dashboard username `admin`.
 
-Support Railway's `PORT` variable and default it to `18778`. It changes only the container listener; the VPS host-side address remains `127.0.0.1:18778`.
+Support `DASHBOARD_PORT` and default it to `18778`. It changes only the container listener; the VPS host-side address remains `127.0.0.1:18778`.
 
-The password must be at least 16 characters and must not equal `admin`, `password`, `changeme`, or the documented example value. Missing, blank, short, or known-default values must stop startup with a message that names the variable but never prints its value.
+To enable login, the password must be between 16 and 1,024 characters and must not equal `admin`, `password`, `changeme`, or the documented example value. Any missing or unusable value must allow startup, log an error that names the variable without printing its value, and cause every login attempt to fail.
 
 Railway must generate this variable with its `secret(32)` template function when the template is deployed. It must remain revealable to the Railway project owner because it is the first-login credential; do not configure it as a value that Railway cannot show again. A VPS subscriber sets it in `.env`. Password rotation consists of changing the environment variable and restarting the `rebalancer`; all previous dashboard sessions then become invalid.
 
@@ -262,12 +262,12 @@ Discovery reads Gateway state only. It must not place, cancel, bind, or inspect 
 
 Add a typed Strategy-catalog operation to the existing allocation client:
 
-- Request `GET {ALLOCATIONS_BASE_URL}/names/all`.
+- Request `GET {ZEHNLABS_API_BASE_URL}/names/all`.
 - Accept only a `200` JSON response with `status: "success"` and a `strategies` list whose items contain non-empty `name` and `long_name` strings.
 - Return the list sorted by `long_name`, then `name`.
 - Use the existing allocation timeout and error-redaction rules.
 
-The catalog is for display. Before saving Account assignments, fetch allocations for every distinct selected Strategy through the existing authenticated `GET {ALLOCATIONS_BASE_URL}/{strategy}/allocations` operation. The save succeeds only if the configured Zehnlabs API key can fetch and validate every selected Strategy. Report failures by Strategy name without exposing the key or an upstream response body.
+The catalog is for display. Before saving Account assignments, fetch allocations for every distinct selected Strategy through the existing authenticated `GET {ZEHNLABS_API_BASE_URL}/{strategy}/allocations` operation. The save succeeds only if the configured Zehnlabs API key can fetch and validate every selected Strategy. Report failures by Strategy name without exposing the key or an upstream response body.
 
 Validation means more than accepting the HTTP envelope: pass each fetched allocation list through the existing `validate_and_scale()` function and apply each selected built-in Replacement Set. Any malformed weight, invalid total, invalid target, or Replacement Set failure prevents the complete Account save.
 
@@ -372,7 +372,7 @@ The empty Overview's `Add accounts` action submits directly to Account discovery
 
 Discovery results are transient and are not Account rows until the user saves. Every new Account displayed by the add flow is stored when the user selects Save Accounts. Every stored Account, including a disabled Account, has a valid Strategy assignment; disabling preserves that assignment for later re-enablement.
 
-Saved Accounts are read-only by default. Edit explicitly unlocks one saved Account from durable state, uses the cached Strategy catalog when available, and hides Preview, Rebalance, and Schedule until the change is saved or cancelled. Opening Edit must not depend on Gateway or Zehnlabs availability. New unsaved Accounts never show those actions. After successful discovery, disable Add when every discovered Account is already saved and expose `No accounts available to add` as its hover tooltip. Strategy controls submit the catalog slug internally but display only the catalog `long_name`, with a readable non-slug fallback for retained history.
+Saved Accounts are read-only by default. Edit explicitly unlocks one saved Account from durable state, refreshes the Strategy catalog without requiring Gateway discovery, and falls back to the cached current assignment if Zehnlabs is unavailable. It hides Preview, Rebalance, and Schedule until the change is saved or cancelled. Opening Edit must not depend on Gateway or Zehnlabs availability. New unsaved Accounts never show those actions. After successful discovery, disable Add when every discovered Account is already saved and expose `No accounts available to add` as its hover tooltip. Strategy controls submit the catalog slug internally but display only the catalog `long_name`, with a readable non-slug fallback for retained history.
 
 The persistent footer establishes `America/New_York` as the dashboard timezone; individual timestamps do not repeat the timezone. If the market is closed, confirmation pages show the exact next execution time and must not claim that a rebalance already occurred.
 
@@ -453,7 +453,7 @@ Update `AGENTS.md`, `CONTEXT.md`, the README, example environment file, Docker i
 
 Add explicit runtime dependencies for FastAPI, Uvicorn, Jinja2, multipart form parsing, and the minimal privilege-drop utility used by the entrypoint. Keep all dashboard assets inside the image. Add a root entrypoint whose only privileged filesystem action is to create `/app/state` if needed and recursively set that directory's ownership to the existing `appuser`; it must then `exec` the application as `appuser`. Python, Uvicorn, the scheduler, the process pool, and every worker must run as that non-root UID. Set Railway's `RAILWAY_RUN_UID=0` only so this entrypoint can repair the root-mounted volume before it drops privileges. Do not run the application itself as root.
 
-Replace the heartbeat-file health check with an HTTP check of `http://127.0.0.1:${PORT:-18778}/healthz` using Python's standard library and the same defaulted runtime setting used by Uvicorn. `/healthz` returns `200` only when the event loop is responsive and SQLite passes a lightweight query. It must still return `200` while onboarding is incomplete or an external service is unavailable, so those conditions do not cause a restart loop.
+Replace the heartbeat-file health check with an HTTP check of `http://127.0.0.1:${DASHBOARD_PORT:-18778}/healthz` using Python's standard library and the same defaulted runtime setting used by Uvicorn. `/healthz` returns `200` only when the event loop is responsive and SQLite passes a lightweight query. It must still return `200` while onboarding is incomplete or an external service is unavailable, so those conditions do not cause a restart loop.
 
 ### 12.2 Docker Compose
 
@@ -497,7 +497,7 @@ Provide a Railway template and README Deploy to Railway button that create:
 - disabled Railway image auto-updates on both services;
 - `/healthz` as the rebalancer health-check path.
 
-The template must set or reference `PORT=18778` so its public-domain target, healthcheck, and application listener agree. Documentation must explain in plain language that Railway sends `SIGTERM`, waits up to 15 minutes, and then force-stops a process that has not exited. This grace period covers the configured normal order timeouts but is not a promise that every broker operation can finish before a forced stop.
+The template must set or reference `DASHBOARD_PORT=18778` so its public-domain target, healthcheck, and application listener agree. Documentation must explain in plain language that Railway sends `SIGTERM`, waits up to 15 minutes, and then force-stops a process that has not exited. This grace period covers the configured normal order timeouts but is not a promise that every broker operation can finish before a forced stop.
 
 Railway templates do not guarantee that volume backup schedules are enabled. Add an unavoidable post-deploy checklist that directs the project owner to the Backups tab for each service, enables daily and weekly schedules for both volumes, takes a manual backup before every application or Gateway upgrade, and records a successful paper-mode restore drill. The README must describe Railway as providing backup tooling, not as making backups automatic without this step.
 
@@ -519,8 +519,8 @@ All existing calculation, connector, execution, notification, and safety tests m
 - Configuration is immutable and rejects invalid constructed values.
 - No production module reads `config.yaml` or calls `get_config()`.
 - Runtime settings redact the Zehnlabs key.
-- Missing, blank, short, and known-default dashboard passwords fail startup without including the value in output.
-- Invalid `TRADING_MODE` and `PORT` fail startup; missing Zehnlabs or unavailable Gateway credentials do not prevent `/login` and `/healthz` from starting.
+- Any missing or unusable dashboard password permits startup, logs an error without including its value, and makes login fail.
+- Invalid `TRADING_MODE` and `DASHBOARD_PORT` fail startup; missing Zehnlabs or unavailable Gateway credentials do not prevent `/login` and `/healthz` from starting.
 
 ### 13.2 SQLite tests
 

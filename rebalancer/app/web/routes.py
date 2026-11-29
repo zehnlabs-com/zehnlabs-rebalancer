@@ -483,6 +483,10 @@ def build_router(
             account.account_id == account_id for account in application.list_accounts()
         ):
             return HTMLResponse("Not found.", status_code=404)
+        try:
+            await application.refresh_strategy_catalog()
+        except ReadinessError:
+            pass
         return page(
             request,
             "accounts.html",

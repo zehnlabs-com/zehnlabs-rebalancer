@@ -182,6 +182,19 @@ class AccountManager:
             state=ReadinessState.READY,
             message="IBKR Gateway connectivity and authentication are verified.",
         )
+        strategies = await self.refresh_strategy_catalog()
+        replacements = tuple(
+            ReplacementSetInfo(name=name, rules=len(rules))
+            for name, rules in sorted(REPLACEMENT_SETS.items())
+        )
+        self._discovered_accounts = set(accounts.accounts)
+        return DiscoveryResult(
+            accounts=accounts.accounts,
+            strategies=strategies,
+            replacement_sets=replacements,
+        )
+
+    async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
         if not self.settings.zehnlabs_api_key.strip():
             self.zehnlabs_readiness = ExternalReadiness(
                 state=ReadinessState.MISSING,
@@ -211,17 +224,8 @@ class AccountManager:
             state=ReadinessState.READY,
             message="Zehnlabs API-key access is verified.",
         )
-        replacements = tuple(
-            ReplacementSetInfo(name=name, rules=len(rules))
-            for name, rules in sorted(REPLACEMENT_SETS.items())
-        )
-        self._discovered_accounts = set(accounts.accounts)
         self._strategy_catalog = tuple(strategies)
-        return DiscoveryResult(
-            accounts=accounts.accounts,
-            strategies=tuple(strategies),
-            replacement_sets=replacements,
-        )
+        return self._strategy_catalog
 
     def strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
         return self._strategy_catalog

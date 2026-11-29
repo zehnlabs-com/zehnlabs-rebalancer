@@ -302,7 +302,7 @@ problems and fails once, listing them all. Message formats:
 
 **ENV-1.** `RuntimeSettings` (pydantic, frozen) is built once in the parent from: `TRADING_MODE`
 (`paper`|`live`, default `paper`), `IB_HOST` (default `ibkr-gateway`), `IB_PORT` (optional int),
-`ALLOCATIONS_BASE_URL` (default `DEFAULT_ALLOCATIONS_BASE_URL`), `ZEHNLABS_API_KEY` (required,
+`ZEHNLABS_API_BASE_URL` (default `DEFAULT_ALLOCATIONS_BASE_URL`), `ZEHNLABS_API_KEY` (required,
 non-blank), `USER_NOTIFICATIONS_ENABLED` (`true`/`false`, default `false`, case-insensitive) and
 `USER_NOTIFICATIONS_CHANNEL` (string, default empty). It is passed to workers as an argument
 (it is picklable). Remove `StrategyExecutor._get_environment()` and the `os.environ` copying in

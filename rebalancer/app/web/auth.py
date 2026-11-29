@@ -136,8 +136,11 @@ class AuthenticationService:
         bounded_username = username[:257]
         bounded_password = password[:1025]
         username_ok = secrets.compare_digest(bounded_username, "admin")
-        password_ok = secrets.compare_digest(
-            bounded_password, self.settings.dashboard_admin_password
+        password_ok = (
+            bool(self.settings.dashboard_admin_password)
+            and secrets.compare_digest(
+                bounded_password, self.settings.dashboard_admin_password
+            )
         )
         valid_lengths = len(username) <= 256 and len(password) <= 1024
         if not (username_ok and password_ok and valid_lengths):

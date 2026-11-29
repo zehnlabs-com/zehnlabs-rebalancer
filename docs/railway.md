@@ -379,11 +379,11 @@ review contract.
 - health-check path: `/healthz`;
 - restart policy: `Always`;
 - variables:
-  - `PORT=18778`
+  - `DASHBOARD_PORT=18778`
   - `TRADING_MODE=${{shared.TRADING_MODE}}`
   - `DASHBOARD_ADMIN_PASSWORD=${{secret(32)}}`
   - `ZEHNLABS_API_KEY=${{shared.ZEHNLABS_API_KEY}}`
-  - `ALLOCATIONS_BASE_URL=https://workers.fintech.zehnlabs.com/api/v1/strategies`
+  - `ZEHNLABS_API_BASE_URL=https://workers.fintech.zehnlabs.com/api/v1/strategies`
   - `LOG_LEVEL=INFO`
   - `IB_HOST=ibkr-gateway.railway.internal`
   - `USER_NOTIFICATIONS_ENABLED=false`

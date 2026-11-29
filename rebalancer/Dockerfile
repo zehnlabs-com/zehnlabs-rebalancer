@@ -51,7 +51,7 @@ RUN chown -R appuser:appuser /app
 
 # The health endpoint covers the event loop and a lightweight SQLite query.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-  CMD gosu appuser python -c 'import os,urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.getenv("PORT", "18778") + "/healthz", timeout=5).read()'
+  CMD gosu appuser python -c 'import os,urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.getenv("DASHBOARD_PORT", "18778") + "/healthz", timeout=5).read()'
 
 ENTRYPOINT ["/bin/sh", "/app/entrypoint.sh"]
 CMD ["python", "-m", "app.main"]

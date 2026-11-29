@@ -60,6 +60,9 @@ class ManagementFakeApplication(FakeApplication):
         self.saved = list(accounts)
         return AccountSaveResult(accounts=tuple(accounts))
 
+    async def refresh_strategy_catalog(self):
+        return (StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),)
+
     def list_accounts(self):
         return list(self.saved)
 
@@ -202,6 +205,29 @@ class DashboardSecurityTests(unittest.TestCase):
         self.assertEqual(wrong_user.status_code, wrong_password.status_code)
         self.assertIn("Invalid username or password.", wrong_user.text)
         self.assertIn("Invalid username or password.", wrong_password.text)
+
+    def test_missing_dashboard_password_rejects_login(self):
+        settings = RuntimeSettings()
+        auth = AuthenticationService(self.state, settings)
+        client = TestClient(
+            create_web_app(FakeApplication(self.state, settings), auth),
+            base_url=ORIGIN,
+        )
+        self.addCleanup(client.close)
+        login = client.get("/login")
+
+        response = client.post(
+            "/login",
+            data={
+                "username": "admin",
+                "password": "",
+                "csrf_token": csrf(login),
+            },
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("Invalid username or password.", response.text)
 
     def test_login_rotates_session_and_invalid_csrf_or_origin_changes_nothing(self):
         response, token = self.login_form()

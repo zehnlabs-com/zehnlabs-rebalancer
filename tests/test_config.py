@@ -9,7 +9,7 @@ from pydantic import ValidationError
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "rebalancer"))
 
-from app_config import AppConfig  # noqa: E402
+from app_config import AppConfig, DEFAULT_ALLOCATIONS_BASE_URL  # noqa: E402
 from app.settings import build_settings  # noqa: E402
 
 
@@ -60,6 +60,32 @@ class DefaultConfigurationTests(unittest.TestCase):
 class RuntimeSettingsTests(unittest.TestCase):
     PASSWORD = "0123456789abcdef"
 
+    def test_unusable_dashboard_passwords_start_disabled_and_log_error(self):
+        for password in (
+            "",
+            "short",
+            "admin",
+            "password",
+            "changeme",
+            "replace-with-a-strong-random-password",
+            "replace-with-a-unique-random-password",
+            "x" * 1025,
+        ):
+            with self.subTest(password=password):
+                with self.assertLogs("app.settings", level="ERROR") as captured:
+                    settings = build_settings(
+                        {"DASHBOARD_ADMIN_PASSWORD": password}
+                    )
+
+                self.assertEqual(settings.dashboard_admin_password, "")
+                rendered = "\n".join(captured.output)
+                self.assertIn(
+                    "DASHBOARD_ADMIN_PASSWORD is missing or unsafe; dashboard login is disabled.",
+                    rendered,
+                )
+                if password:
+                    self.assertNotIn(password, rendered)
+
     def test_missing_operational_key_is_allowed_and_redacted(self):
         settings = build_settings({"DASHBOARD_ADMIN_PASSWORD": self.PASSWORD})
         self.assertEqual(settings.zehnlabs_api_key, "")
@@ -78,18 +104,39 @@ class RuntimeSettingsTests(unittest.TestCase):
             self.assertNotIn("sen", rendered)
         self.assertIn("<redacted>", repr(settings))
 
-    def test_unsafe_passwords_fail_without_echoing_input(self):
-        for password in ("", "short", "admin", "password", "changeme",
-                         "replace-with-a-strong-random-password",
-                         "replace-with-a-unique-random-password"):
-            with self.subTest(password=password):
-                with self.assertRaises(ValueError) as caught:
-                    build_settings({"DASHBOARD_ADMIN_PASSWORD": password})
-                self.assertIn("DASHBOARD_ADMIN_PASSWORD", str(caught.exception))
-                if password:
-                    self.assertNotIn(password, str(caught.exception))
+    def test_dashboard_port_uses_renamed_environment_variable(self):
+        settings = build_settings({
+            "DASHBOARD_ADMIN_PASSWORD": self.PASSWORD,
+            "DASHBOARD_PORT": "19000",
+            "PORT": "19001",
+        })
+        self.assertEqual(settings.port, 19000)
+        legacy_only = build_settings({
+            "DASHBOARD_ADMIN_PASSWORD": self.PASSWORD,
+            "PORT": "19001",
+        })
+        self.assertEqual(legacy_only.port, 18778)
 
-    def test_invalid_mode_and_port_fail_closed(self):
+    def test_zehnlabs_api_base_url_uses_renamed_environment_variable(self):
+        settings = build_settings({
+            "DASHBOARD_ADMIN_PASSWORD": self.PASSWORD,
+            "ZEHNLABS_API_BASE_URL": "https://new.example/api/v1/strategies",
+            "ALLOCATIONS_BASE_URL": "https://legacy.example/api/v1/strategies",
+        })
+        self.assertEqual(
+            settings.allocations_base_url,
+            "https://new.example/api/v1/strategies",
+        )
+        legacy_only = build_settings({
+            "DASHBOARD_ADMIN_PASSWORD": self.PASSWORD,
+            "ALLOCATIONS_BASE_URL": "https://legacy.example/api/v1/strategies",
+        })
+        self.assertEqual(
+            legacy_only.allocations_base_url,
+            DEFAULT_ALLOCATIONS_BASE_URL,
+        )
+
+    def test_invalid_mode_and_dashboard_port_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "TRADING_MODE"):
             build_settings({
                 "DASHBOARD_ADMIN_PASSWORD": self.PASSWORD,
@@ -97,10 +144,10 @@ class RuntimeSettingsTests(unittest.TestCase):
             })
         for port in ("zero", "0", "65536"):
             with self.subTest(port=port):
-                with self.assertRaisesRegex(ValueError, "PORT"):
+                with self.assertRaisesRegex(ValueError, "DASHBOARD_PORT"):
                     build_settings({
                         "DASHBOARD_ADMIN_PASSWORD": self.PASSWORD,
-                        "PORT": port,
+                        "DASHBOARD_PORT": port,
                     })
 
 

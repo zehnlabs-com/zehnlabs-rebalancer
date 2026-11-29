@@ -126,7 +126,7 @@ class AblyEventSubscriber:
             parts.port
         except ValueError:
             raise ValueError(
-                "ALLOCATIONS_BASE_URL must be an HTTP(S) URL ending in /strategies, "
+                "ZEHNLABS_API_BASE_URL must be an HTTP(S) URL ending in /strategies, "
                 "without credentials, query parameters, or a fragment"
             ) from None
         return urlunsplit(

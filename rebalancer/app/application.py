@@ -201,6 +201,10 @@ class RebalancerApplication:
         catalog = getattr(self.accounts, "strategy_catalog", None)
         return tuple(catalog()) if catalog is not None else ()
 
+    async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
+        refresh = getattr(self.accounts, "refresh_strategy_catalog", None)
+        return tuple(await refresh()) if refresh is not None else self.strategy_catalog()
+
     def replacement_sets(self) -> tuple[ReplacementSetInfo, ...]:
         replacements = getattr(self.accounts, "replacement_sets", None)
         return tuple(replacements()) if replacements is not None else ()

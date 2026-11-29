@@ -53,13 +53,13 @@ services:
       args:
         VERSION: *system-version
     environment:
-      PORT: "18778"
+      DASHBOARD_PORT: "18778"
       DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SERVICE_VERSION: *system-version
       TRADING_MODE: ${TRADING_MODE:-paper}
       IB_HOST: ibkr-gateway
-      ALLOCATIONS_BASE_URL: ${ALLOCATIONS_BASE_URL:-https://workers.fintech.zehnlabs.com/api/v1/strategies}
+      ZEHNLABS_API_BASE_URL: ${ZEHNLABS_API_BASE_URL:-https://workers.fintech.zehnlabs.com/api/v1/strategies}
       ZEHNLABS_API_KEY: ${ZEHNLABS_API_KEY}
       USER_NOTIFICATIONS_ENABLED: ${USER_NOTIFICATIONS_ENABLED:-false}
       USER_NOTIFICATIONS_CHANNEL: ${USER_NOTIFICATIONS_CHANNEL:-}
