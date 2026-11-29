@@ -4,26 +4,21 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
-from datetime import date
 from typing import Any, Optional
-from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
 from ..accounts import AccountConfig
 from ..application import RebalancerApplication
-from ..results import RunOutcome, RunSource, WorkAction
+from ..results import WorkAction
 from ..services.account_manager import ReadinessError
 from ..services.work_manager import UnknownAccountError
 from ..state.models import WorkSource
 from ..state.sqlite import OutstandingWorkError, StateError
 from .auth import AuthenticationService, SessionContext
-
-
-RUNS_PAGE_SIZE = 50
 
 
 @dataclass(frozen=True)
@@ -769,63 +764,16 @@ def build_router(
         return RedirectResponse(f"/work/{work_id}", status_code=303)
 
     @router.get("/runs", response_class=HTMLResponse)
-    async def run_list(
-        request: Request,
-        account_id: Optional[str] = None,
-        outcome: Optional[str] = None,
-        source: Optional[str] = None,
-        since: Optional[date] = None,
-        page_number: int = Query(1, alias="page", ge=1),
-    ) -> Response:
+    async def run_list(request: Request) -> Response:
         session = authenticated(request)
         if session is None:
             return login_redirect()
-        try:
-            selected = application.list_runs(
-                account_id=account_id or None,
-                outcome=RunOutcome(outcome) if outcome else None,
-                source=RunSource(source) if source else None,
-                since=since,
-                limit=RUNS_PAGE_SIZE + 1,
-                offset=(page_number - 1) * RUNS_PAGE_SIZE,
-            )
-        except ValueError:
-            selected = []
-
-        rows = selected[:RUNS_PAGE_SIZE]
-        filters = {
-            "account_id": account_id or "",
-            "outcome": outcome or "",
-            "source": source or "",
-            "since": since.isoformat() if since else "",
-        }
-
-        def navigation_url(destination: int) -> str:
-            query = {name: value for name, value in filters.items() if value}
-            query["page"] = str(destination)
-            return f"/runs?{urlencode(query)}"
-
-        context = {
-            "runs": rows,
-            "filters": filters,
-            "has_filters": any(filters.values()),
-            "outcomes": tuple(value.value for value in RunOutcome),
-            "sources": (
-                (RunSource.SIGNAL.value, "Signal"),
-                (RunSource.DASHBOARD.value, "Dashboard"),
-                (RunSource.INITIAL.value, "Initial setup"),
-                (RunSource.SCHEDULED.value, "Scheduled"),
-                (RunSource.RETRY.value, "Next-open retry"),
-            ),
-            "page_number": page_number,
-            "previous_url": navigation_url(page_number - 1) if page_number > 1 else None,
-            "next_url": (
-                navigation_url(page_number + 1)
-                if len(selected) > RUNS_PAGE_SIZE
-                else None
-            ),
-        }
-        return page(request, "runs.html", context, session)
+        return page(
+            request,
+            "runs.html",
+            {"runs": application.list_runs(limit=None)},
+            session,
+        )
 
     @router.get("/runs/{run_id}", response_class=HTMLResponse)
     async def run_detail(request: Request, run_id: str) -> Response:

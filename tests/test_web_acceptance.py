@@ -559,7 +559,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         edit = client.get(f"/accounts/{ACCOUNT_ID}/edit")
 
         self.assertEqual(edit.status_code, 200)
-        self.assertIn("Save changes", edit.text)
+        self.assertIn('<button type="submit">Save</button>', edit.text)
         self.assertIn("Strategy One", edit.text)
         self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", edit.text)
         self.assertEqual(self.harness.accounts.discovery_calls, 0)
@@ -682,7 +682,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             self.assertIn(expected_time, confirmation.text)
             self.assertIn("next market open", confirmation.text)
             self.assertIn(
-                "Rebalance will run at the next market open shown below.",
+                "Rebalance will run at the the execution time shown below.",
                 confirmation.text,
             )
             self.assertEqual(confirmation.text.count("America/New_York"), 1)
@@ -789,6 +789,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         listing = client.get("/runs")
         detail = client.get(f"/runs/{run_id}")
 
+        self.assertIn('data-status="terminal"', listing.text)
+        self.assertIn("Completed", listing.text)
+        self.assertNotIn("Terminal", listing.text)
         self.assertIn('data-status="previewed"', listing.text)
         self.assertIn("PAPER · Preview", listing.text)
         self.assertIn("Trading mode", detail.text)
@@ -1228,7 +1231,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         after = client.get("/")
         self.assertIn("Add at least one Account", after.text)
         self.assertIn('action="/accounts/discover"', after.text)
-        self.assertIn(">&nbsp;Add&nbsp;</button>", after.text)
+        self.assertIn(">Add accounts</button>", after.text)
         self.assertNotIn("Go to Accounts", after.text)
         self.assertNotIn("onboarding", after.text.lower())
 
@@ -1246,11 +1249,12 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             )
 
             self.assertEqual(discovered.status_code, 200)
-            self.assertIn("Accounts found", discovered.text)
+            self.assertIn('<span class="label-badge label-badge--neutral">New</span>', discovered.text)
+            self.assertIn('<button type="submit">Save</button>', discovered.text)
             self.assertEqual(discovered.text.count(">Cancel</a>"), 1)
             self.assertNotIn("Import / Export", discovered.text)
             self.assertIn("Choose a Strategy", discovered.text)
-            self.assertNotIn(">&nbsp;Add&nbsp;</button>", discovered.text)
+            self.assertNotIn(">Add</button>", discovered.text)
         finally:
             fresh.close()
 
@@ -1578,36 +1582,20 @@ class DashboardDeploymentSecurityTests(unittest.TestCase):
             live.close()
             paper.close()
 
-    def test_run_history_filters_and_reaches_the_second_page(self):
+    def test_run_history_lists_all_runs_and_ignores_obsolete_filter_queries(self):
         harness = DashboardHarness()
         try:
             for index in range(55):
                 harness.record_successful_preview(run_id=f"history-{index:03d}")
             client, _csrf = harness.login()
-            query = (
-                f"account_id={ACCOUNT_ID}&outcome=PREVIEWED&source=initial"
-                "&since=2026-11-01"
-            )
 
-            first = client.get(f"/runs?{query}")
-            self.assertEqual(first.status_code, 200)
-            for label in ("Account", "Outcome", "Source", "Date on or after"):
-                self.assertIn(label, first.text)
-            self.assertIn('name="account_id" value="U300001"', first.text)
-            self.assertIn('value="PREVIEWED" selected', first.text)
-            self.assertIn('value="initial" selected', first.text)
-            self.assertIn('name="since" value="2026-11-01"', first.text)
-            self.assertIn("page=2", first.text)
-            self.assertNotIn("history-000", first.text)
+            response = client.get("/runs?since=not-a-date&page=not-a-number")
 
-            second = client.get(f"/runs?{query}&page=2")
-            self.assertEqual(second.status_code, 200)
-            self.assertIn("Page 2", second.text)
-            self.assertIn("history-000", second.text)
-            self.assertIn("account_id=U300001", second.text)
-            self.assertIn("outcome=PREVIEWED", second.text)
-            self.assertIn("source=initial", second.text)
-            self.assertIn("since=2026-11-01", second.text)
+            self.assertEqual(response.status_code, 200)
+            for index in range(55):
+                self.assertIn(f"history-{index:03d}", response.text)
+            self.assertNotIn("Filter Runs", response.text)
+            self.assertNotIn("Page 2", response.text)
         finally:
             harness.close()
 

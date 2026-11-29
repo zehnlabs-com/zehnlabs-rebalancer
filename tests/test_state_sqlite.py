@@ -632,6 +632,7 @@ class SQLiteStateTests(unittest.TestCase):
             self.state.start_runs([start])
             self.state.finish_run(result(run_id))
 
+        self.assertEqual(len(self.state.list_runs(limit=None)), 55)
         second_page = self.state.list_runs(limit=50, offset=50)
         self.assertEqual(
             [run.run_id for run in second_page],
@@ -641,6 +642,22 @@ class SQLiteStateTests(unittest.TestCase):
             self.state.list_runs(limit=201)
         with self.assertRaisesRegex(ValueError, "offset"):
             self.state.list_runs(offset=-1)
+        with self.assertRaisesRegex(ValueError, "offset requires a limit"):
+            self.state.list_runs(limit=None, offset=1)
+
+    def test_run_history_orders_equal_request_times_by_account(self):
+        requested_at = "2026-11-26T15:00:00.000000Z"
+        for run_id, account in (("run-live", LIVE), ("run-paper", PAPER)):
+            start = self.start(run_id).model_copy(
+                update={"account": account, "requested_at": requested_at}
+            )
+            self.state.start_runs([start])
+            self.state.finish_run(result(run_id, account))
+
+        self.assertEqual(
+            [run.account_id for run in self.state.list_runs(limit=None)],
+            [PAPER.account_id, LIVE.account_id],
+        )
 
     def test_sessions_and_throttles_survive_reopen(self):
         now = datetime(2026, 11, 26, tzinfo=timezone.utc)

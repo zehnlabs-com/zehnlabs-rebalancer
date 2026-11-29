@@ -809,21 +809,6 @@ fieldset.account-card {
 .order-list__symbol { font-weight: 750; }
 .order-list__meta { color: var(--muted); font-size: 0.86rem; text-align: right; }
 
-.filter-form {
-  display: grid;
-  grid-template-columns: minmax(12rem, 1.5fr) repeat(3, minmax(10rem, 1fr)) auto;
-  align-items: end;
-  gap: 0.8rem;
-  margin-bottom: 1rem;
-  padding: 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-}
-
-.pagination { display: flex; align-items: center; justify-content: center; gap: 0.75rem; margin-top: 1rem; }
-.pagination__label { color: var(--muted); font-size: 0.86rem; font-weight: 650; }
-
 .confirmation-shell {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(18rem, 0.7fr);
@@ -904,8 +889,6 @@ fieldset.account-card {
   .app-header__inner { min-height: auto; flex-wrap: wrap; padding-block: 0.8rem 0; gap: 0.75rem 1rem; }
   .primary-nav { order: 3; width: 100%; min-width: 0; justify-content: space-between; border-top: 1px solid var(--border); }
   .primary-nav a { flex: 1; justify-content: center; min-width: 0; min-height: 3rem; padding-inline: 0.5rem; white-space: nowrap; }
-  .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .filter-form button { width: max-content; }
   .confirmation-shell { grid-template-columns: 1fr; }
   .confirmation-action { position: static; }
 }
@@ -929,8 +912,7 @@ fieldset.account-card {
   .mode-badge { padding-inline: 0.55rem; }
   .metric-grid { grid-template-columns: 1fr; }
   .panel__header, .account-card__header, .split, .app-footer__inner { align-items: flex-start; flex-direction: column; }
-  .filter-form { grid-template-columns: 1fr; }
-  .filter-form button, .form-actions .button, .form-actions button { width: 100%; }
+  .form-actions .button, .form-actions button { width: 100%; }
   .form-actions { align-items: stretch; flex-direction: column-reverse; }
   .app-footer__inner { justify-content: center; padding-block: 1rem; }
 }
@@ -945,7 +927,7 @@ fieldset.account-card {
 }
 
 @media print {
-  .app-header, .app-footer, .page-header__actions, .form-actions, .pagination { display: none !important; }
+  .app-header, .app-footer, .page-header__actions, .form-actions { display: none !important; }
   body, .page-shell { background: #fff; }
   .page-shell { width: 100%; padding: 0; }
   .card, .panel, .table-shell { box-shadow: none; }

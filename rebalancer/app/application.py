@@ -349,7 +349,7 @@ class RebalancerApplication:
         outcome: Optional[RunOutcome] = None,
         source: Optional[RunSource] = None,
         since: Optional[date] = None,
-        limit: int = 200,
+        limit: Optional[int] = 200,
         offset: int = 0,
     ) -> list[StoredRun]:
         since_text = f"{since.isoformat()}T00:00:00.000000Z" if since else None

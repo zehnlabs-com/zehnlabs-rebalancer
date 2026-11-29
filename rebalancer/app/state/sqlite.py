@@ -1124,13 +1124,15 @@ class SQLiteState:
         outcome: Optional[RunOutcome] = None,
         source: Optional[RunSource] = None,
         since: Optional[str] = None,
-        limit: int = 200,
+        limit: Optional[int] = 200,
         offset: int = 0,
     ) -> list[StoredRun]:
-        if not 1 <= limit <= MAX_RUN_QUERY_LIMIT:
+        if limit is not None and not 1 <= limit <= MAX_RUN_QUERY_LIMIT:
             raise ValueError(f"limit must be between 1 and {MAX_RUN_QUERY_LIMIT}")
         if offset < 0:
             raise ValueError("offset must be non-negative")
+        if limit is None and offset:
+            raise ValueError("offset requires a limit")
         clauses: list[str] = []
         values: list[object] = []
         for column, value in (
@@ -1145,11 +1147,15 @@ class SQLiteState:
             clauses.append("requested_at >= ?")
             values.append(since)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        values.extend((limit, offset))
+        pagination = ""
+        if limit is not None:
+            pagination = " LIMIT ? OFFSET ?"
+            values.extend((limit, offset))
         with self._connection() as connection:
             rows = connection.execute(
                 f"SELECT * FROM runs{where} "
-                "ORDER BY requested_at DESC, run_id DESC LIMIT ? OFFSET ?",
+                "ORDER BY requested_at DESC, account_id ASC, run_id DESC"
+                f"{pagination}",
                 tuple(values),
             ).fetchall()
             return [self._run(row) for row in rows]

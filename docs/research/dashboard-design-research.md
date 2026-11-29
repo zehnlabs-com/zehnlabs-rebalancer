@@ -53,7 +53,7 @@ Keep the four top-level destinations, but rename and organize them around user i
 1. **Overview** — operating mode, readiness, Account state, pending actions, and recent Runs.
 2. **Accounts** — saved Account details and actions, with explicit add and edit modes.
 3. **Activity** — queued, running, completed, cancelled, and interrupted Account actions.
-4. **Runs** — filterable audit/history and detailed broker-plan/results.
+4. **Runs** — complete retained audit/history and detailed broker-plan/results.
 
 Use a persistent desktop sidebar and a compact mobile top bar. Show the active destination with `aria-current="page"`, not color alone. Keep the trading mode visible in the shell at all times: a neutral blue `PAPER` badge for paper mode and a high-salience amber/red `LIVE` badge with text, never only a colored dot.
 

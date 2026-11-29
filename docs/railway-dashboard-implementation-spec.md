@@ -315,7 +315,7 @@ Update notification rendering for every new source and failure reason. Use the u
 
 ### 8.3 Retention
 
-Prune terminal Run history and completed/cancelled Work Items older than 30 days after recording a Run and once during startup. Never prune pending, running, or interrupted Work Items or interrupted Runs automatically. The dashboard may filter history by Account, outcome, source, and date.
+Prune terminal Run history and completed/cancelled Work Items older than 30 days after recording a Run and once during startup. Never prune pending, running, or interrupted Work Items or interrupted Runs automatically. The dashboard lists all retained Runs in descending request-time order, with Account ID ascending when request times match.
 
 ## 9. Dashboard behavior
 
@@ -354,7 +354,7 @@ Implement these HTML routes:
 | `GET` | `/work` | List pending and recent Account actions under the user-facing Activity label. |
 | `GET` | `/work/{work_id}` | Show action status, timing, safe error, and linked Run. |
 | `POST` | `/work/{work_id}/cancel` | Cancel a pending action. |
-| `GET` | `/runs` | Filterable Run history. |
+| `GET` | `/runs` | Complete retained Run history, newest first. |
 | `GET` | `/runs/{run_id}` | Run outcome, planned/executed orders, notes, and safe errors. |
 
 All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF; they must not change Accounts, Work Items, Runs, schedules, or broker state.

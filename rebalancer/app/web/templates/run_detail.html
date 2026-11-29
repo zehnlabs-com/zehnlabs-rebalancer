@@ -16,7 +16,7 @@
     <div><dt>Trading mode</dt><dd>{{ run.trading_mode|upper }}</dd></div>
     <div><dt>Run type</dt><dd>{{ run.run_mode|replace('_', ' ')|title }}</dd></div>
     <div><dt>Source</dt><dd>{{ run.source_label }}</dd></div>
-    <div><dt>Outcome</dt><dd>{{ run.outcome or run.status }}</dd></div>
+    <div><dt>Outcome</dt><dd>{{ ui.status_label(run.outcome or run.status) }}</dd></div>
     <div><dt>Requested</dt><dd><time datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></dd></div>
     <div><dt>Error</dt><dd>{{ run.error_message or "—" }}</dd></div>
   </dl>

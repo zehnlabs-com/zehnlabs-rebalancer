@@ -6,7 +6,7 @@
   {% if not editable_account_ids %}
   <form method="post" action="/accounts/discover">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">&nbsp;Add&nbsp;</button>
+    <button type="submit">Add</button>
   </form>
   {% endif %}
 {% endcall %}
@@ -99,7 +99,7 @@
   </div>
   {% if editable_account_ids %}
   {% if editing_saved_accounts %}<p class="muted small">Saving changes cancels pending previews and rebalances for the edited Account. Broker orders already sent are not cancelled.</p>{% endif %}
-  <div class="form-actions">{% if adding_accounts %}<a class="button button--secondary" href="/accounts">Cancel</a>{% endif %}<button type="submit">&nbsp;Save&nbsp;</button></div>
+  <div class="form-actions">{% if adding_accounts %}<a class="button button--secondary" href="/accounts">Cancel</a>{% endif %}<button type="submit">Save</button></div>
   {% endif %}
 </form>
 

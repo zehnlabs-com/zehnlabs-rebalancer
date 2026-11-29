@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Confirm {{ confirmation.action.value|title }} · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-{% call ui.page_header('Review action', 'Confirm ' ~ confirmation.action.value, 'Check the Account, Strategy, and execution timing before continuing.') %}
+{% call ui.page_header('Review action', 'Confirm ' ~ confirmation.action.value, 'Review and confirm.') %}
   <a class="button button--secondary" href="/accounts">Back to Accounts</a>
 {% endcall %}
 
@@ -11,7 +11,7 @@
 {% elif confirmation.live_ack_required %}
   {% call ui.alert('error', 'Live broker action') %}<p>This action may place live orders in the Account shown below.</p>{% endcall %}
 {% elif confirmation.scheduled %}
-  {% call ui.alert('info', 'Rebalance will be scheduled') %}<p>Rebalance will run at the next market open shown below.</p>{% endcall %}
+  {% call ui.alert('info', 'Rebalance will be scheduled') %}<p>Rebalance will run at the the execution time shown below.</p>{% endcall %}
 {% endif %}
 
 <div class="confirmation-shell">
@@ -28,7 +28,7 @@
   </section>
   <aside class="confirmation-action card" aria-labelledby="final-action-title">
     <h2 id="final-action-title">Confirm action</h2>
-    <p class="muted small">Review the details above before continuing.</p>
+    <p class="muted small">Review the action details and continue.</p>
     <form method="post">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="request_token" value="{{ request_token }}">
       {% if confirmation.live_ack_required %}<label class="acknowledgement"><input type="checkbox" name="live_acknowledgement" required><span>I understand this action may place live broker orders.</span></label>{% endif %}

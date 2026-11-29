@@ -286,8 +286,8 @@ class AccountRouteTests(unittest.TestCase):
         )
         self.assertEqual(discovered.status_code, 200)
         self.assertNotIn("Store this Account", discovered.text)
-        self.assertIn("Save accounts", discovered.text)
-        self.assertNotIn(">&nbsp;Add&nbsp;</button>", discovered.text)
+        self.assertIn('<button type="submit">Save</button>', discovered.text)
+        self.assertNotIn(">Add</button>", discovered.text)
         self.assertIn("<select", discovered.text)
         self.assertNotIn("strategy-catalog", discovered.text)
         self.assertIn("Strategy One", discovered.text)
@@ -335,7 +335,7 @@ class AccountRouteTests(unittest.TestCase):
         self.assertNotIn('name="strategy_U300001" required', accounts.text)
 
         editing = self.client.get("/accounts/U300001/edit")
-        self.assertIn("Save changes", editing.text)
+        self.assertIn('<button type="submit">Save</button>', editing.text)
         self.assertIn('name="strategy_U300001" required', editing.text)
         self.assertNotIn('/accounts/U300001/preview', editing.text)
 

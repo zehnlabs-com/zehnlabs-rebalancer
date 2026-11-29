@@ -26,7 +26,7 @@
         <td>{% if entry.history_retained %}{{ ui.status_badge(item.status|action_status(item.source)) }}{% else %}{{ ui.label_badge('History expired', 'warning') }}{% endif %}</td>
         <td><time datetime="{{ item.execute_at }}">{{ item.execute_at|dashboard_time }}</time>{% if item.source == "scheduled" %}<span class="table-secondary">next market open</span>{% endif %}</td>
         <td>{{ item.message or (entry.run.error_message if entry.run else "—") }}</td>
-        <td>{% if entry.run %}<a href="/runs/{{ entry.run.run_id }}">{{ entry.run.outcome or entry.run.status }}</a>{% elif item.run_id and entry.history_retained %}Run history expired{% elif entry.history_retained %}Awaiting result{% else %}History expired{% endif %}</td>
+        <td>{% if entry.run %}<a href="/runs/{{ entry.run.run_id }}">{{ ui.status_label(entry.run.outcome or entry.run.status) }}</a>{% elif item.run_id and entry.history_retained %}Run history expired{% elif entry.history_retained %}Awaiting result{% else %}History expired{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
