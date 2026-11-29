@@ -435,14 +435,15 @@ class ProxyOriginTests(unittest.TestCase):
             ),
         )
 
-    def test_railway_accepts_https_origin_over_internal_http(self):
+    def test_reverse_proxy_accepts_https_origin_over_internal_http(self):
         request = request_at_proxy_boundary(
             host="dashboard.up.railway.app",
             origin="https://dashboard.up.railway.app",
             forwarded_proto="https",
         )
         self.assertTrue(self.auth(railway=True).same_origin(request))
-        self.assertFalse(self.auth(railway=False).same_origin(request))
+        self.assertTrue(self.auth(railway=False).same_origin(request))
+        self.assertEqual(self.auth(railway=False).cookie_name(request), COOKIE_NAME)
 
     def test_forwarded_host_and_malformed_proto_are_never_trusted(self):
         forwarded_host = request_at_proxy_boundary(

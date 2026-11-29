@@ -193,10 +193,7 @@ class AuthenticationService:
     def secure_request(self, request: Request) -> bool:
         if request.url.scheme == "https":
             return True
-        return bool(
-            self.settings.railway_environment_id
-            and request.headers.get("x-forwarded-proto") == "https"
-        )
+        return request.headers.get("x-forwarded-proto") == "https"
 
     def cookie_name(self, request: Request) -> str:
         return COOKIE_NAME if self.secure_request(request) else LOOPBACK_COOKIE_NAME
