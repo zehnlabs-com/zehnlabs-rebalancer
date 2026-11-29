@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Remove {{ account.account_id }} · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-{% call ui.page_header('Account settings', 'Remove account', 'Review what changes before removing this Account from the rebalancer.') %}{% endcall %}
+{% call ui.page_header('Account settings', 'Remove account', 'Review what changes before removing this account from the rebalancer.') %}{% endcall %}
 
 {% if error %}{% call ui.alert('error', 'Account was not removed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 

@@ -4,7 +4,7 @@
 {% block content %}
 {% call ui.page_header('Account actions', 'Activity', 'Review previews and rebalances that are scheduled, in progress, or recently completed.') %}
   {% if items %}
-  <a class="button button--secondary" href="/accounts">View Accounts</a>
+  <a class="button button--secondary" href="/accounts">View accounts</a>
   {% endif %}
 {% endcall %}
 
@@ -28,8 +28,8 @@
 </div>
 {% else %}
 <div class="panel">
-  {% call ui.empty_state('No activity yet', 'Preview or rebalance an enabled Account to see it here.') %}
-    <a class="button" href="/accounts">View Accounts</a>
+  {% call ui.empty_state('No activity yet', 'Preview or rebalance an enabled account to see it here.') %}
+    <a class="button" href="/accounts">View accounts</a>
   {% endcall %}
 </div>
 {% endif %}

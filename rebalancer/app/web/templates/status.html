@@ -4,7 +4,7 @@
 {% block content %}
 {% call ui.page_header('Overview', 'System overview', 'Monitor connectivity, pending actions, and recent activity.') %}
   {% if status.onboarded %}
-    <a class="button button--brand-cta" href="/accounts">Manage Accounts</a>
+    <a class="button button--brand-cta" href="/accounts">Manage accounts</a>
   {% else %}
     <form method="post" action="/accounts/discover">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -20,8 +20,8 @@
   {% call ui.alert('warning', 'Signal delivery is degraded') %}<p>{{ status.readiness.degraded_error }}</p>{% endcall %}
 {% endif %}
 {% if not status.onboarded %}
-  {% call ui.alert('info', 'Add an Account') %}
-    <p>Add a brokerage Account and assign it a strategy.</p>
+  {% call ui.alert('info', 'Add an account') %}
+    <p>Add a brokerage account and assign it a strategy.</p>
   {% endcall %}
 {% endif %}
 
@@ -34,7 +34,7 @@
   <div class="metric-card">
     <span class="metric-card__label">Accounts</span>
     <span class="metric-card__value">{{ "Ready" if status.onboarded else "Required" }}</span>
-    <span class="metric-card__meta">{{ "Accounts are configured" if status.onboarded else "Add at least one Account" }}</span>
+    <span class="metric-card__meta">{{ "Accounts are configured" if status.onboarded else "Add at least one account" }}</span>
   </div>
   <div class="metric-card">
     <span class="metric-card__label">Pending actions</span>
@@ -50,7 +50,7 @@
 
 <section class="panel" aria-labelledby="readiness-title">
   <div class="panel__header">
-    <div><h2 id="readiness-title">Readiness</h2><p>Connectivity is verified during Account discovery and normal operation.</p></div>
+    <div><h2 id="readiness-title">Readiness</h2><p>Connectivity is verified during account discovery and normal operation.</p></div>
   </div>
   <div class="panel__body readiness-grid">
     <article class="readiness-card">
@@ -70,7 +70,7 @@
 
 <section class="section" aria-labelledby="recent-runs-title">
   <div class="section-heading">
-    <div><h2 id="recent-runs-title">Recent Runs</h2><p>The latest activity across configured Accounts.</p></div>
+    <div><h2 id="recent-runs-title">Recent Runs</h2><p>The latest activity across configured accounts.</p></div>
     <a href="/runs">View all Runs</a>
   </div>
   {% if status.recent_runs %}
@@ -93,11 +93,11 @@
   </div>
   {% else %}
     {% if status.onboarded %}
-      {% call ui.empty_state('No Runs yet', 'Preview an enabled Account to verify connectivity and see its first Run here.') %}
-        <a class="button button--secondary" href="/accounts">View Accounts</a>
+      {% call ui.empty_state('No Runs yet', 'Preview an enabled account to verify connectivity and see its first Run here.') %}
+        <a class="button button--secondary" href="/accounts">View accounts</a>
       {% endcall %}
     {% else %}
-      {{ ui.empty_state('No Runs yet', 'Runs will appear here after an Account is added and an action finishes.') }}
+      {{ ui.empty_state('No Runs yet', 'Runs will appear here after an account is added and an action finishes.') }}
     {% endif %}
   {% endif %}
 </section>

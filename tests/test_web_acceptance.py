@@ -1285,7 +1285,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.harness.registry.refresh([], "paper")
 
         after = client.get("/")
-        self.assertIn("Add at least one Account", after.text)
+        self.assertIn("Add at least one account", after.text)
         self.assertIn('action="/accounts/discover"', after.text)
         self.assertIn(">Add accounts</button>", after.text)
         self.assertNotIn("Go to Accounts", after.text)
@@ -1309,7 +1309,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             self.assertIn('<button type="submit">Save</button>', discovered.text)
             self.assertEqual(discovered.text.count(">Cancel</a>"), 1)
             self.assertNotIn("Import / Export", discovered.text)
-            self.assertIn("Choose a Strategy", discovered.text)
+            self.assertIn("Choose a strategy", discovered.text)
             self.assertNotIn(">Add</button>", discovered.text)
         finally:
             fresh.close()
@@ -1402,7 +1402,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
                 headers={"Origin": ORIGIN},
             )
             self.assertEqual(discovery.status_code, 200)
-            self.assertIn("Choose a Strategy", discovery.text)
+            self.assertIn("Choose a strategy", discovery.text)
             self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", discovery.text)
             self.assertNotIn(f"/accounts/{ACCOUNT_ID}/rebalance", discovery.text)
             self.assertNotIn(f"/accounts/{ACCOUNT_ID}/schedule", discovery.text)

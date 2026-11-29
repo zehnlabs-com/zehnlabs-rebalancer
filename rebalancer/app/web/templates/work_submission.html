@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Actions submitted · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-{% call ui.page_header('Account activity', 'Actions submitted', 'Review the status of each Account action below.') %}
+{% call ui.page_header('Account activity', 'Actions submitted', 'Review the status of each account action below.') %}
   <a class="button button--secondary" href="/work/submissions/{{ receipt.submission_id }}">Refresh results</a>
 {% endcall %}
 <p class="muted small mono">Reference {{ receipt.submission_id }}</p>
@@ -12,7 +12,7 @@
   {% call ui.alert('warning', 'Archived record') %}<p>Current action and Run history has expired. This record shows the actions originally created.</p>{% endcall %}
 {% endif %}
 
-<div class="table-shell" role="region" tabindex="0" aria-label="Submitted Account actions table">
+<div class="table-shell" role="region" tabindex="0" aria-label="Submitted account actions table">
   <table class="data-table">
     <caption class="visually-hidden">Account actions for reference {{ receipt.submission_id }}</caption>
     <thead><tr><th scope="col">Account</th><th scope="col">Action</th><th scope="col">Trigger</th><th scope="col">Status</th><th scope="col">Scheduled time</th><th scope="col">Message</th><th scope="col">Run outcome</th></tr></thead>

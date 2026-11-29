@@ -55,7 +55,7 @@
             <div class="form-field">
               <label for="strategy-{{ loop.index }}">Strategy</label>
               <select id="strategy-{{ loop.index }}" name="strategy_{{ row.account_id }}" required {% if errors.get('strategy_name') %}aria-invalid="true" aria-describedby="strategy-error-{{ loop.index }}"{% else %}aria-describedby="strategy-help-{{ loop.index }}"{% endif %}>
-                <option value="" disabled {% if not row.strategy_name %}selected{% endif %}>Choose a Strategy</option>
+                <option value="" disabled {% if not row.strategy_name %}selected{% endif %}>Choose a strategy</option>
                 {% if row.strategy_name and row.strategy_name not in strategy_names %}<option value="{{ row.strategy_name }}" selected>{{ row.strategy_name|strategy_name }}</option>{% endif %}
                 {% for strategy in strategies %}<option value="{{ strategy.name }}" {% if row.strategy_name == strategy.name %}selected{% endif %}>{{ strategy.long_name }}</option>{% endfor %}
               </select>
@@ -68,7 +68,7 @@
                 {% if row.replacement_set and row.replacement_set not in replacement_names %}<option value="{{ row.replacement_set }}" selected>{{ row.replacement_set }}</option>{% endif %}
                 {% for replacement in replacement_sets %}<option value="{{ replacement.name }}" {% if row.replacement_set == replacement.name %}selected{% endif %}>{{ replacement.name }}</option>{% endfor %}
               </select>
-              {% if errors.get('replacement_set') %}<p id="replacement-error-{{ loop.index }}" class="field-error">Replacement Set: {{ errors.get('replacement_set') }}</p>{% else %}<p id="replacement-help-{{ loop.index }}" class="field-help">Optional symbol substitutions for this Account.</p>{% endif %}
+              {% if errors.get('replacement_set') %}<p id="replacement-error-{{ loop.index }}" class="field-error">Replacement Set: {{ errors.get('replacement_set') }}</p>{% else %}<p id="replacement-help-{{ loop.index }}" class="field-help">Optional symbol substitutions for this account.</p>{% endif %}
             </div>
             <div class="form-field form-field--full">
               <label class="check-control" for="enabled-{{ loop.index }}"><input id="enabled-{{ loop.index }}" type="checkbox" name="enabled_{{ row.account_id }}" aria-describedby="enabled-help-{{ loop.index }}" {% if row.enabled %}checked{% endif %}> Enabled</label>
@@ -87,7 +87,7 @@
         {% endif %}
 
         {% if stored and row.enabled and not editing %}
-        <div class="account-card__actions" aria-label="Actions for Account {{ row.account_id }}">
+        <div class="account-card__actions" aria-label="Actions for account {{ row.account_id }}">
           <a class="button button--small" href="/accounts/{{ row.account_id }}/preview">Preview</a>
           <a class="button button--secondary button--small" href="/accounts/{{ row.account_id }}/rebalance">Rebalance</a>
           <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/schedule">Schedule</a>
@@ -97,7 +97,7 @@
     </fieldset>
   {% else %}
     <div class="panel">
-      {% call ui.empty_state('No Accounts for this mode', 'Add a broker Account or import an Account file to begin.') %}{% endcall %}
+      {% call ui.empty_state('No accounts for this mode', 'Add a broker account or import an account file to begin.') %}{% endcall %}
     </div>
   {% endfor %}
   </div>
@@ -112,10 +112,10 @@
   <summary>Import / Export</summary>
   <div class="migration-tools__body stack">
     {% if stored_account_ids %}
-    <p class="muted small">Download an Account settings backup for this installation.</p>
+    <p class="muted small">Download an account settings backup for this installation.</p>
     <div class="form-actions"><a class="button button--secondary" href="/accounts/export">Export accounts</a></div>
     {% else %}
-    <p class="muted small">Import Account settings from another rebalancer installation.</p>
+    <p class="muted small">Import account settings from another rebalancer installation.</p>
     <form method="post" action="/accounts/import" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid">

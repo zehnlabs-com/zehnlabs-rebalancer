@@ -3,13 +3,13 @@
 {% block title %}Confirm {{ confirmation.action.value|title }} · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
 {% call ui.page_header('Review action', 'Confirm ' ~ confirmation.action.value, 'Review and confirm.') %}
-  <a class="button button--secondary" href="/accounts">Back to Accounts</a>
+  <a class="button button--secondary" href="/accounts">Back to accounts</a>
 {% endcall %}
 
 {% if confirmation.action.value == 'preview' %}
   {% call ui.alert('success', 'Preview is read-only') %}<p>This action places and cancels no orders. It only shows the proposed trading plan based on assigned strategy allocations.</p>{% endcall %}
 {% elif confirmation.live_ack_required %}
-  {% call ui.alert('error', 'Live broker action') %}<p>This action may place live orders in the Account shown below.</p>{% endcall %}
+  {% call ui.alert('error', 'Live broker action') %}<p>This action may place live orders in the account shown below.</p>{% endcall %}
 {% elif confirmation.scheduled %}
   {% call ui.alert('info', 'Rebalance will be scheduled') %}<p>Rebalance will run at the the execution time shown below.</p>{% endcall %}
 {% endif %}
