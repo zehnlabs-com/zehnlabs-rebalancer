@@ -369,6 +369,11 @@ class AccountRouteTests(unittest.TestCase):
 
         editing = self.client.get("/accounts/U300001/edit")
         self.assertIn('<button type="submit">Save</button>', editing.text)
+        self.assertIn(
+            '<div class="form-actions"><a class="button button--secondary" href="/accounts">Cancel</a><button type="submit">Save</button></div>',
+            editing.text,
+        )
+        self.assertEqual(editing.text.count(">Cancel</a>"), 1)
         self.assertIn('name="strategy_U300001" required', editing.text)
         self.assertNotIn('/accounts/U300001/preview', editing.text)
 

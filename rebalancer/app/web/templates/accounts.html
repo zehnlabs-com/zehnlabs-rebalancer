@@ -41,9 +41,7 @@
           {% if row.enabled %}{{ ui.label_badge('Enabled', 'success') }}{% else %}{{ ui.label_badge('Disabled', 'warning') }}{% endif %}
         </div>
         <div class="cluster">
-          {% if editing %}
-            {% if stored %}<a class="button button--secondary button--small" href="/accounts">Cancel</a>{% endif %}
-          {% elif stored %}
+          {% if stored and not editing %}
             <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/edit">Edit</a>
             <a class="button button--text button--danger-text button--small" href="/accounts/{{ row.account_id }}/remove">Remove account</a>
           {% endif %}
@@ -104,8 +102,8 @@
   {% endfor %}
   </div>
   {% if editable_account_ids %}
-  {% if editing_saved_accounts %}<p class="muted small">Saving changes cancels pending previews and rebalances for the edited Account. Broker orders already sent are not cancelled.</p>{% endif %}
-  <div class="form-actions">{% if adding_accounts %}<a class="button button--secondary" href="/accounts">Cancel</a>{% endif %}<button type="submit">Save</button></div>
+  {% if editing_saved_accounts %}<p class="muted small">Saving changes cancels pending previews and rebalances for the edited account. Broker orders already sent are not cancelled.</p>{% endif %}
+  <div class="form-actions">{% if adding_accounts or editing_saved_accounts %}<a class="button button--secondary" href="/accounts">Cancel</a>{% endif %}<button type="submit">Save</button></div>
   {% endif %}
 </form>
 

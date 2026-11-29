@@ -1307,8 +1307,12 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         confirmation = client.get(f"/accounts/{ACCOUNT_ID}/remove")
         self.assertEqual(confirmation.status_code, 200)
-        self.assertIn("This stops future rebalancing", confirmation.text)
-        self.assertIn("cancels its pending previews and rebalances", confirmation.text)
+        self.assertIn("CAUTION", confirmation.text)
+        self.assertIn("Removing this account cancels future actions.", confirmation.text)
+        self.assertIn(
+            "It does not change positions in your brokerage account.",
+            confirmation.text,
+        )
         self.assertNotIn("Keep account", confirmation.text)
         self.assertIn(ACCOUNT_ID, confirmation.text)
 
