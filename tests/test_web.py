@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import tempfile
 import unittest
@@ -135,6 +136,23 @@ class DashboardSecurityTests(unittest.TestCase):
         response, _ = self.login_form()
         self.assertIn("ZEHNLABS", "ZEHNLABS")
         self.assertNotIn(PASSWORD, response.text)
+
+    def test_login_stylesheet_url_is_content_versioned(self):
+        response, _ = self.login_form()
+        stylesheet = (
+            Path(__file__).parents[1]
+            / "rebalancer"
+            / "app"
+            / "web"
+            / "static"
+            / "dashboard.css"
+        )
+        version = hashlib.sha256(stylesheet.read_bytes()).hexdigest()
+
+        self.assertIn(
+            f'href="/static/dashboard.css?v={version}"',
+            response.text,
+        )
 
     def test_html_security_headers_and_session_cookie_contract(self):
         response, _ = self.login_form()

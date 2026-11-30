@@ -9,7 +9,7 @@
   <meta name="theme-color" content="#ffffff">
   <meta name="color-scheme" content="light">
   <title>{% block title %}Zehnlabs Rebalancer{% endblock %}</title>
-  <link rel="stylesheet" href="/static/dashboard.css">
+  <link rel="stylesheet" href="/static/dashboard.css?v={{ dashboard_css_version }}">
 </head>
 <body class="{% if not authenticated_shell %}auth-layout{% endif %}">
 <a class="skip-link" href="#main-content">Skip to main content</a>

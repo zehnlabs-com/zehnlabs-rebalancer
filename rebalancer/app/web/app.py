@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Optional, Protocol
@@ -23,6 +24,7 @@ from .auth import AuthenticationService
 from .routes import build_router
 
 _WEB_ROOT = Path(__file__).resolve().parent
+_DASHBOARD_CSS = _WEB_ROOT / "static" / "dashboard.css"
 
 _CSP = (
     "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
@@ -68,6 +70,9 @@ def create_web_app(
     templates.env.filters["strategy_name"] = getattr(
         application, "strategy_display_name", format_strategy_name
     )
+    templates.env.globals["dashboard_css_version"] = hashlib.sha256(
+        _DASHBOARD_CSS.read_bytes()
+    ).hexdigest()
     app.mount("/static", StaticFiles(directory=str(_WEB_ROOT / "static")), name="static")
 
     @app.middleware("http")
