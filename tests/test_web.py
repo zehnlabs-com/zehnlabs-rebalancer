@@ -154,6 +154,14 @@ class DashboardSecurityTests(unittest.TestCase):
             response.text,
         )
 
+    def test_login_includes_desktop_and_mobile_favicons(self):
+        response, _ = self.login_form()
+
+        self.assertIn('href="/static/favicon.svg"', response.text)
+        self.assertIn('href="/static/favicon-32x32.png"', response.text)
+        self.assertIn('href="/static/favicon-16x16.png"', response.text)
+        self.assertIn('href="/static/apple-touch-icon.png"', response.text)
+
     def test_html_security_headers_and_session_cookie_contract(self):
         response, _ = self.login_form()
         self.assertEqual(response.headers["cache-control"], "no-store")
