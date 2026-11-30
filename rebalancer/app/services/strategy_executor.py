@@ -341,8 +341,6 @@ class StrategyExecutor:
         decision = retry_decision or RetryDecision(
             disposition=RetryDisposition.NOT_CREATED
         )
-        if result.failure_reason == FailureReason.STRATEGY_BUSY:
-            return NotificationContext(kind=NotificationKind.FAILED_FINAL)
         if result.mode == RunMode.PREVIEW:
             kind = (
                 NotificationKind.PREVIEW

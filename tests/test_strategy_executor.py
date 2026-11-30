@@ -514,6 +514,28 @@ class StrategyExecutorTests(unittest.IsolatedAsyncioTestCase):
             NotificationKind.FAILED_FINAL,
         )
 
+        signal_busy = busy.model_copy(update={"source": RunSource.SIGNAL})
+        self.assertEqual(
+            self.executor.notification_context(
+                signal_busy,
+                retry_decision=RetryDecision(
+                    disposition=RetryDisposition.CREATED,
+                    item=WorkItem(
+                        work_id="busy-signal-retry",
+                        submission_id="busy-signal-submission",
+                        account_id=ACCOUNT.account_id,
+                        action=WorkAction.REBALANCE,
+                        source=WorkSource.RETRY,
+                        status=WorkStatus.PENDING,
+                        execute_at="2026-11-27T14:35:00.000000Z",
+                        request_token_hash="0" * 64,
+                        created_at="2026-11-26T15:00:00.000000Z",
+                    ),
+                ),
+            ).kind,
+            NotificationKind.FAILED_WILL_RETRY,
+        )
+
     def test_retry_notification_uses_pending_work_item_execute_at(self):
         start = self.executor.build_starts(
             [ACCOUNT], RunMode.LIVE, RunSource.SIGNAL

@@ -260,12 +260,6 @@ class WorkManager:
     ) -> RetryDecision:
         """Plan retry persistence and attach only notes the transaction can make true."""
 
-        if result.failure_reason == FailureReason.STRATEGY_BUSY:
-            self._note_no_retry(
-                result,
-                "No automatic retry was created because a busy action does not retry.",
-            )
-            return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         if result.mode == RunMode.PREVIEW:
             return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         if result.outcome == RunOutcome.SUCCEEDED:

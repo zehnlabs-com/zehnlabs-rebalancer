@@ -24,7 +24,13 @@ from app.results import (
 from app.services.strategy_executor import ExecutionDecision
 from app.services.work_manager import WorkManager
 from app.settings import RuntimeSettings
-from app.state.models import RunStart, WorkSource, WorkStatus, utc_now_text
+from app.state.models import (
+    RetryDisposition,
+    RunStart,
+    WorkSource,
+    WorkStatus,
+    utc_now_text,
+)
 from app.state.sqlite import OutstandingWorkError, SQLiteState, StateError
 from fakes import FakeClock
 
@@ -300,7 +306,7 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
         run = self.state.get_run(item.run_id)
         self.assertEqual(item.status, WorkStatus.COMPLETED)
         self.assertEqual(run.failure_reason, FailureReason.STRATEGY_BUSY)
-        self.assertIn("No automatic retry was created", run.result.notes[0].text)
+        self.assertEqual(self.executor.retry_dispositions[-1], RetryDisposition.NOT_CREATED)
         self.assertEqual(self.executor.submissions, [])
         self.assertEqual(self.executor.release_calls, [])
 
@@ -365,6 +371,97 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
             any("manual" in note.text.lower() for note in stored.result.notes)
         )
         self.assertEqual(self.executor.retry_dispositions[-1].value, "not_created")
+
+    def test_signal_retry_eligibility_does_not_depend_on_failure_reason(self):
+        cases = [
+            (RunOutcome.FAILED, reason)
+            for reason in FailureReason
+        ] + [(RunOutcome.MARKET_CLOSED, None)]
+
+        for outcome, reason in cases:
+            with self.subTest(outcome=outcome, reason=reason):
+                start = self.executor.build_starts(
+                    [ACCOUNT], RunMode.LIVE, RunSource.SIGNAL
+                )[0]
+                result = self.executor.static_result(
+                    start,
+                    outcome,
+                    reason=reason,
+                    error="Synthetic failure.",
+                )
+
+                decision = self.manager.prepare_retry_decision(result)
+
+                self.assertEqual(decision.disposition, RetryDisposition.CREATED)
+                self.assertEqual(decision.item.source, WorkSource.RETRY)
+                self.assertEqual(
+                    decision.item.execute_at,
+                    utc_now_text(self.clock.next_scheduled_run(self.clock.now())),
+                )
+
+    def test_failed_signal_reuses_one_pending_rebalance(self):
+        start = self.executor.build_starts(
+            [ACCOUNT], RunMode.LIVE, RunSource.SIGNAL
+        )[0]
+        result = self.executor.static_result(
+            start,
+            RunOutcome.FAILED,
+            reason=FailureReason.STRATEGY_BUSY,
+            error="Synthetic busy failure.",
+        )
+        first = self.manager.prepare_retry_decision(result)
+        self.state.create_work_item(first.item)
+
+        second = self.manager.prepare_retry_decision(result)
+
+        self.assertEqual(first.disposition, RetryDisposition.CREATED)
+        self.assertEqual(second.disposition, RetryDisposition.REUSED)
+        self.assertEqual(second.item.work_id, first.item.work_id)
+        retries = [
+            item
+            for item in self.state.list_work_items()
+            if item.source == WorkSource.RETRY
+        ]
+        self.assertEqual(retries, [first.item])
+
+    def test_non_signal_failures_and_market_closed_runs_never_retry(self):
+        for source in (
+            RunSource.DASHBOARD,
+            RunSource.INITIAL,
+            RunSource.SCHEDULED,
+            RunSource.RETRY,
+        ):
+            for outcome in (RunOutcome.FAILED, RunOutcome.MARKET_CLOSED):
+                with self.subTest(source=source, outcome=outcome):
+                    start = self.executor.build_starts(
+                        [ACCOUNT], RunMode.LIVE, source
+                    )[0]
+                    result = self.executor.static_result(
+                        start,
+                        outcome,
+                        reason=(
+                            FailureReason.CONNECTION_FAILED
+                            if outcome == RunOutcome.FAILED
+                            else None
+                        ),
+                        error="Synthetic failure.",
+                    )
+
+                    decision = self.manager.prepare_retry_decision(result)
+
+                    self.assertEqual(
+                        decision.disposition,
+                        RetryDisposition.NOT_CREATED,
+                    )
+
+        self.assertEqual(
+            [
+                item
+                for item in self.state.list_work_items()
+                if item.source == WorkSource.RETRY
+            ],
+            [],
+        )
 
     async def test_immediate_rebalance_runs_between_open_and_configured_time(self):
         class Clock:
