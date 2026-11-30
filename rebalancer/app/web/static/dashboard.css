@@ -924,6 +924,7 @@ fieldset.account-card {
 
 @media (max-width: 38rem) {
   .app-header__inner, .app-footer__inner, .page-shell { width: min(100% - 1.25rem, var(--content-width)); }
+  .auth-layout .page-shell { align-items: start; }
   .brand__logo { width: 8.5rem; }
   .brand__divider, .brand__product { display: none; }
   .app-header__actions { gap: 0.4rem; }
