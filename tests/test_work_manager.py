@@ -304,7 +304,7 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.executor.submissions, [])
         self.assertEqual(self.executor.release_calls, [])
 
-    async def test_in_flight_dashboard_and_initial_failures_finish_and_retry_during_shutdown(self):
+    async def test_in_flight_manual_failures_finish_without_retry_during_shutdown(self):
         self.clock.set_now(
             datetime(2026, 11, 26, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
         )
@@ -338,14 +338,11 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
                     if item.source == WorkSource.RETRY
                     and item.status == WorkStatus.PENDING
                 ]
-                self.assertEqual(len(retries), 1)
-                self.state.cancel_work_item(
-                    retries[0].work_id, "test cleanup", self.clock.now()
-                )
+                self.assertEqual(retries, [])
                 self.manager.accepting = True
                 self.executor.accepting = True
 
-    async def test_failed_immediate_work_persists_retry_and_run_note_atomically(self):
+    async def test_failed_dashboard_work_is_final_without_automatic_retry(self):
         self.clock.set_now(
             datetime(2026, 11, 26, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
         )
@@ -358,48 +355,16 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
 
         completed = self.state.get_work_item(creation.item.work_id)
         stored = self.state.get_run(completed.run_id)
-        retry = [
+        retries = [
             item
             for item in self.state.list_work_items()
             if item.source == WorkSource.RETRY
         ]
-        self.assertEqual(len(retry), 1)
-        self.assertNotEqual(retry[0].submission_id, creation.item.submission_id)
+        self.assertEqual(retries, [])
         self.assertTrue(
-            any(retry[0].work_id in note.text for note in stored.result.notes)
+            any("manual" in note.text.lower() for note in stored.result.notes)
         )
-        self.assertEqual(self.executor.retry_dispositions[-1].value, "created")
-
-    async def test_retry_persistence_failure_is_critical_and_never_notified_as_queued(self):
-        self.clock.set_now(
-            datetime(2026, 11, 26, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
-        )
-        self.executor.live_outcome = RunOutcome.FAILED
-        creation = self.manager.submit(
-            ACCOUNT.account_id, WorkAction.REBALANCE, "failed-retry-insert"
-        )
-        original_values = self.state._work_values
-
-        def fail_retry(item):
-            if item.source == WorkSource.RETRY:
-                raise StateError("synthetic retry insert failure")
-            return original_values(item)
-
-        with patch.object(self.state, "_work_values", side_effect=fail_retry):
-            with self.assertRaisesRegex(StateError, "retry insert"):
-                await self.manager.dispatch_due()
-
-        self.assertFalse(self.executor.accepting)
-        self.assertFalse(self.executor.strategy_owned)
-        self.assertEqual(self.executor.postprocessed, [])
-        self.assertEqual(
-            [item for item in self.state.list_work_items() if item.source == WorkSource.RETRY],
-            [],
-        )
-        self.assertEqual(
-            self.state.get_work_item(creation.item.work_id).status,
-            WorkStatus.RUNNING,
-        )
+        self.assertEqual(self.executor.retry_dispositions[-1].value, "not_created")
 
     async def test_immediate_rebalance_runs_between_open_and_configured_time(self):
         class Clock:

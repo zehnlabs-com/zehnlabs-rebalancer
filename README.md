@@ -97,7 +97,7 @@ The dashboard stays available when Gateway, Zehnlabs, or Ably is unavailable and
 
 Each Run fetches allocations, validates/scales targets, applies an optional built-in Replacement Set, reads the Account, plans the whole portfolio, submits market sells, refreshes cash and prices, then submits limit buys. IBKR is whole-share-only in this application.
 
-Safety behavior includes a fixed 0.25% cash reserve outside Strategy capital, 0.5% buy-limit slippage, own-order cancellation, refusal to trade over foreign working orders, no invented prices, a 2% value cross-check, deterministic portfolio-wide optimization, and one eligible next-open retry without retry chains.
+Safety behavior includes a fixed 0.25% cash reserve outside Strategy capital, 0.5% buy-limit slippage, own-order cancellation, refusal to trade over foreign working orders, no invented prices, a 2% value cross-check, deterministic portfolio-wide optimization, and one next-open retry for failed Signals without retry chains. Manual Runs never retry automatically.
 
 See [Rebalancing logic](docs/rebalancing-logic.md) and the ADRs under `docs/adr/`.
 

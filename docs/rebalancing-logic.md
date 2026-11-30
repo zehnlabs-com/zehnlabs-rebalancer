@@ -26,7 +26,7 @@ Overdue Preview work runs immediately after restart. Overdue rebalance work runs
 
 ## Retry policy
 
-An eligible failed or market-closed live Signal, immediate Dashboard Run, or immediate Initial setup Run may create one `retry` rebalance Work Item for next market open. A pending rebalance already satisfies that requirement. `scheduled` and `retry` Runs never create another retry. Preview never retries and never blocks the one pending rebalance.
+A failed or market-closed live Signal may create one `retry` rebalance Work Item for next market open. A pending rebalance already satisfies that requirement. Manual Dashboard and Initial setup Runs never retry automatically. `scheduled` and `retry` Runs never create another retry. Preview never retries and never blocks the one pending rebalance.
 
 A successful eligible Run cancels any still-pending retry. Ably Signals do not create Work Items. A Signal colliding with its Strategy's active Batch is logged and dropped; durable Work instead completes once with `STRATEGY_BUSY` and no broker call.
 

@@ -74,6 +74,18 @@ def result_for(request) -> AccountRunResult:
     )
 
 
+def failed_result_for(request) -> AccountRunResult:
+    result = result_for(request)
+    update = {
+        "outcome": RunOutcome.FAILED,
+        "failure_reason": FailureReason.CONNECTION_FAILED,
+        "error_message": "Synthetic connection failure.",
+    }
+    return result.model_copy(
+        update={**update, "record": result.record.model_copy(update=update)}
+    )
+
+
 class StrategyExecutorTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -209,6 +221,45 @@ class StrategyExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.executor.accepting)
         self.assertNotIn(ACCOUNT.strategy_name, self.executor.running)
         self.assertEqual(self.notifier.count, 0)
+
+    async def test_signal_retry_persistence_failure_is_critical_and_not_notified_as_queued(self):
+        manager = WorkManager(
+            state=self.state,
+            registry=AccountRegistry.from_accounts([ACCOUNT], "paper"),
+            settings=self.executor.settings,
+            clock=self.executor.clock,
+            executor=self.executor,
+        )
+        self.executor.set_retry_coordinator(manager)
+        original_values = self.state._work_values
+
+        def fail_retry(item):
+            if item.source == WorkSource.RETRY:
+                raise StateError("synthetic retry insert failure")
+            return original_values(item)
+
+        def fake_batch(strategy, requests, config, settings):
+            return [failed_result_for(request) for request in requests]
+
+        with patch.object(
+            executor_module, "execute_strategy_batch", side_effect=fake_batch
+        ), patch.object(self.state, "_work_values", side_effect=fail_retry):
+            with self.assertRaisesRegex(StateError, "retry insert"):
+                await self.executor.execute(
+                    ACCOUNT.strategy_name,
+                    [ACCOUNT],
+                    RunMode.LIVE,
+                    RunSource.SIGNAL,
+                )
+
+        self.assertFalse(self.executor.accepting)
+        self.assertNotIn(ACCOUNT.strategy_name, self.executor.running)
+        self.assertEqual(self.notifier.count, 0)
+        self.assertEqual(
+            [item for item in self.state.list_work_items() if item.source == WorkSource.RETRY],
+            [],
+        )
+        self.assertEqual(self.state.list_runs()[0].status, RunStatus.RUNNING)
 
     async def test_untyped_worker_result_is_rejected(self):
         def fake_batch(strategy, requests, config, settings):

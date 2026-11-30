@@ -263,7 +263,7 @@ class WorkManager:
         if result.failure_reason == FailureReason.STRATEGY_BUSY:
             self._note_no_retry(
                 result,
-                "No automatic retry was created because a busy dashboard action does not retry.",
+                "No automatic retry was created because a busy action does not retry.",
             )
             return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         if result.mode == RunMode.PREVIEW:
@@ -273,10 +273,16 @@ class WorkManager:
                 self.state.cancel_pending_retry(result.account_id, self.clock.now())
                 self._recalculate()
             return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
-        if result.source not in (RunSource.SIGNAL, RunSource.DASHBOARD, RunSource.INITIAL):
+        if result.source in (RunSource.DASHBOARD, RunSource.INITIAL):
             self._note_no_retry(
                 result,
-                "No automatic retry was created because Scheduled and Next-open retry Runs are final.",
+                "No automatic retry was created because manual runs are final.",
+            )
+            return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
+        if result.source != RunSource.SIGNAL:
+            self._note_no_retry(
+                result,
+                "No automatic retry was created because scheduled and next-open retry runs are final.",
             )
             return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         existing = self.state.find_pending_rebalance_for_retry(
