@@ -77,13 +77,13 @@
   <div class="table-shell" role="region" tabindex="0" aria-label="Recent Runs table">
     <table class="data-table">
       <caption class="visually-hidden">Ten most recent Runs</caption>
-      <thead><tr><th scope="col">Account</th><th scope="col">Requested</th><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
+      <thead><tr><th scope="col">Account</th><th scope="col">Requested</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
       <tbody>
       {% for run in status.recent_runs %}
         <tr>
           <td><a href="/runs/{{ run.run_id }}">{{ run.account_id }}</a></td>
           <td><time class="table-secondary mono" datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></td>
-          <td>{{ run.trading_mode|upper }} · {{ run.run_mode|replace('_', ' ')|title }}</td>
+          <td>{{ run.run_mode|replace('_', ' ')|title }}</td>
           <td>{{ ui.status_badge(run.status) }}</td>
           <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}Awaiting result{% endif %}</td>
         </tr>

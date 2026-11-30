@@ -8,13 +8,13 @@
 <div class="table-shell" role="region" tabindex="0" aria-label="Run history table">
   <table class="data-table">
     <caption class="visually-hidden">Run history</caption>
-    <thead><tr><th scope="col">Requested</th><th scope="col">Account</th><th scope="col">Run</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
+    <thead><tr><th scope="col">Requested</th><th scope="col">Account</th><th scope="col">Type</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
     <tbody>
     {% for run in runs %}
       <tr>
         <td><time class="table-primary mono" datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></td>
         <td><a href="/runs/{{ run.run_id }}">{{ run.account_id }}</a><span class="table-secondary mono">{{ run.run_id }}</span></td>
-        <td>{{ run.trading_mode|upper }} · {{ run.run_mode|replace('_', ' ')|title }}</td>
+        <td>{{ run.run_mode|replace('_', ' ')|title }}</td>
         <td>{{ run.source_label }}</td>
         <td>{{ ui.status_badge(run.status) }}</td>
         <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}—{% endif %}</td>
