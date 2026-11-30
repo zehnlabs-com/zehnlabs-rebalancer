@@ -854,11 +854,15 @@ fieldset.account-card {
   accent-color: var(--danger);
 }
 
-.auth-layout { background: radial-gradient(circle at 85% 5%, rgb(219 234 254 / 0.85), transparent 34rem), var(--canvas); }
+.auth-layout {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  background: radial-gradient(circle at 85% 5%, rgb(219 234 254 / 0.85), transparent 34rem), var(--canvas);
+}
 
 .auth-layout .page-shell {
   display: grid;
-  min-height: calc(100vh - 4.5rem);
+  min-height: 0;
   place-items: center;
   padding-block: 2rem;
 }
@@ -900,6 +904,7 @@ fieldset.account-card {
 
 @media (max-width: 68rem) {
   .app-header__inner { min-height: auto; flex-wrap: wrap; padding-block: 0.8rem 0; gap: 0.75rem 1rem; }
+  .auth-layout .app-header__inner { padding-bottom: 0.8rem; }
   .primary-nav { order: 3; width: 100%; min-width: 0; justify-content: space-between; border-top: 1px solid var(--border); }
   .primary-nav a { flex: 1; justify-content: center; min-width: 0; min-height: 3rem; padding-inline: 0.5rem; white-space: nowrap; }
   .confirmation-shell { grid-template-columns: 1fr; }
