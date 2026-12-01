@@ -261,7 +261,7 @@ class AccountManager:
         )
         if undiscovered:
             raise ValueError(
-                "Discover managed IBKR Accounts before adding: " + ", ".join(undiscovered)
+                "Discover managed IBKR accounts before adding: " + ", ".join(undiscovered)
             )
         await self._verify_allocations(
             [
@@ -303,7 +303,7 @@ class AccountManager:
                 message="Zehnlabs API key is missing.",
             )
             raise ValueError(
-                "Cannot verify Strategies because the Zehnlabs API key is missing."
+                "Cannot verify strategies because the Zehnlabs API key is missing."
             )
         selected = sorted({account.strategy_name for account in accounts})
         fetched: dict[str, Targets] = {}

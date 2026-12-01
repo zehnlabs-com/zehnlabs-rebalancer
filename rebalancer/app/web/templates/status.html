@@ -71,12 +71,12 @@
 <section class="section" aria-labelledby="recent-runs-title">
   <div class="section-heading">
     <div><h2 id="recent-runs-title">Recent Runs</h2><p>The latest activity across configured accounts.</p></div>
-    <a href="/runs">View all Runs</a>
+    <a href="/runs">View all runs</a>
   </div>
   {% if status.recent_runs %}
-  <div class="table-shell" role="region" tabindex="0" aria-label="Recent Runs table">
+  <div class="table-shell" role="region" tabindex="0" aria-label="Recent runs table">
     <table class="data-table">
-      <caption class="visually-hidden">Ten most recent Runs</caption>
+      <caption class="visually-hidden">Ten most recent runs</caption>
       <thead><tr><th scope="col">Account</th><th scope="col">Requested</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
       <tbody>
       {% for run in status.recent_runs %}
@@ -93,7 +93,7 @@
   </div>
   {% else %}
     {% if status.onboarded %}
-      {% call ui.empty_state('No Runs yet', 'Preview an enabled account to verify connectivity and see its first Run here.') %}
+      {% call ui.empty_state('No Runs yet', 'Preview an enabled account to verify connectivity and see its first run here.') %}
         <a class="button button--secondary" href="/accounts">View accounts</a>
       {% endcall %}
     {% else %}

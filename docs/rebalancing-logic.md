@@ -7,14 +7,14 @@ This document summarizes the current execution contract. The Railway/dashboard i
 1. The parent creates `run_id` and `batch_id` and persists a `running` Run before worker submission.
 2. The worker fetches allocations, validates/scales targets, and applies the Account's built-in Replacement Set.
 3. A live Run checks the XNYS market before opening a broker connection.
-4. A live Run cancels only this application's working orders; any foreign working order stops it. Preview cancels nothing.
-5. Read Account cash, NetLiquidation, positions, and quotes. Missing values or prices fail closed.
+4. A live Run cancels only this application's working orders; any foreign working order stops it. After those cancellations become terminal, it explicitly refreshes positions and cash before planning. Preview cancels nothing.
+5. Read fresh Account cash, NetLiquidation, positions, and quotes. Missing values or prices fail closed.
 6. Calculate `V0`, the fixed reserve, and a portfolio-wide sell plan. A live value mismatch above 2% stops before orders.
 7. Preview simulates sell proceeds, plans buys, records both plans, and places no orders.
-8. Live execution submits market sells in symbol order and waits for terminal states.
+8. Live execution submits market sells in symbol order and waits for all required sells to fill.
 9. Read conservative post-sell cash, use remaining positions and fresh quotes, and plan buys with the same reserve.
-10. Submit DAY limit buys in symbol order and wait for terminal states.
-11. Return one typed `AccountRunResult`; the parent stores its complete typed record losslessly and finishes any linked Work Item.
+10. Submit DAY limit buys in symbol order and wait on one Batch deadline for every intended buy to reach `PreSubmitted`, `Submitted`, or `Filled`. Accepted buys are not required to fill before the Run finishes, and an incomplete submission leaves accepted buys working.
+11. On success, record estimated remaining cash after all buys fill at their limit prices. Return one typed `AccountRunResult`; the parent stores its complete typed record losslessly and finishes any linked Work Item.
 
 ## Durable work
 
@@ -26,7 +26,7 @@ Overdue Preview work runs immediately after restart. Overdue rebalance work runs
 
 ## Retry policy
 
-A failed or market-closed live Signal may create one `retry` rebalance Work Item for next market open. A pending rebalance already satisfies that requirement. Manual Dashboard and Initial setup Runs never retry automatically. `scheduled` and `retry` Runs never create another retry. Preview never retries and never blocks the one pending rebalance.
+A failed or market-closed live Signal creates exactly one `retry` rebalance Work Item for the next market open. A pending rebalance already satisfies that requirement. Dashboard, Initial setup, Scheduled, and Retry Runs never retry automatically. Preview never retries and never blocks the one pending rebalance.
 
 A successful eligible Run cancels any still-pending retry. Ably Signals do not create Work Items. A Signal colliding with its Strategy's active Batch is logged and dropped; durable Work instead completes once with `STRATEGY_BUSY` and no broker call.
 

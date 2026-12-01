@@ -86,7 +86,7 @@ def build_router(
             "error.html",
             {
                 "message": (
-                    "This Account already has a pending action of this type."
+                    "This account already has a pending action of this type."
                 ),
                 "link_href": f"/work/{error.existing.work_id}",
                 "link_text": "View pending action",
@@ -315,7 +315,7 @@ def build_router(
             error = str(exc)
         except Exception:
             discovery = None
-            error = "Account or Strategy discovery is unavailable. Check Gateway authentication and Zehnlabs readiness."
+            error = "Account or strategy discovery is unavailable. Check Gateway authentication and Zehnlabs readiness."
         return page(
             request,
             "accounts.html",
@@ -342,7 +342,7 @@ def build_router(
                 request,
                 "accounts.html",
                 account_context(
-                    error="Correct the highlighted Account fields and submit again.",
+                    error="Correct the highlighted account fields and submit again.",
                     rows_override=submission.rows,
                     editable_account_ids=submitted_editable_ids,
                     field_errors=submission.field_errors,
@@ -436,7 +436,7 @@ def build_router(
                 {
                     "message": (
                         "Finishing live setup requires the explicit "
-                        "order-placement acknowledgement shown with the Account actions "
+                        "order-placement acknowledgement shown with the account actions "
                         "and execution times."
                     )
                 },
@@ -548,7 +548,7 @@ def build_router(
                 "account_remove.html",
                 {
                     "account": account,
-                    "error": "The Account could not be removed. Try again.",
+                    "error": "The account could not be removed. Try again.",
                 },
                 session,
                 status_code=422,
@@ -574,7 +574,7 @@ def build_router(
             return forbidden()
         try:
             if file is None:
-                raise ValueError("Choose an Account YAML file.")
+                raise ValueError("Choose an account YAML file.")
             document = (await file.read(1_000_001)).decode("utf-8")
             if len(document.encode("utf-8")) > 1_000_000:
                 raise ValueError("Account import is too large.")

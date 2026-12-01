@@ -147,6 +147,7 @@ class StoredRun(BaseModel):
     requested_at: str
     started_at: Optional[str] = None
     finished_at: Optional[str] = None
+    estimated_cash_remaining: Optional[float] = None
     result: Optional[AccountRunResult] = None
 
     @property

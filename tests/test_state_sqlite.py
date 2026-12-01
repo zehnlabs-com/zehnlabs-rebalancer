@@ -7,7 +7,6 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest import mock
 
 from app.accounts import AccountConfig
 from app.results import (
@@ -33,7 +32,6 @@ from app.state.sqlite import (
     SCHEMA_VERSION,
     SQLiteState,
     StateError,
-    _SCHEMA_V1,
 )
 
 
@@ -55,6 +53,7 @@ def result(run_id: str, account: AccountConfig = PAPER) -> AccountRunResult:
         started_at="2026-11-26T15:00:00.000000Z",
         finished_at="2026-11-26T15:00:01.000000Z",
         outcome=RunOutcome.PREVIEWED,
+        estimated_cash_remaining=123.45,
         raw_weights={"SPY": 1.0},
         scaled_weights={"SPY": 1.0},
         targets={"SPY": 1.0},
@@ -66,6 +65,7 @@ def result(run_id: str, account: AccountConfig = PAPER) -> AccountRunResult:
         mode=RunMode.PREVIEW,
         source=RunSource.DASHBOARD,
         outcome=RunOutcome.PREVIEWED,
+        estimated_cash_remaining=123.45,
         record=record,
     )
 
@@ -101,46 +101,6 @@ class SQLiteStateTests(unittest.TestCase):
             source=RunSource.DASHBOARD,
             requested_at="2026-11-26T14:00:00.000000Z",
         )
-
-    def create_populated_v1_database(self, name: str = "v1.db") -> Path:
-        path = Path(self.tmp.name) / name
-        with closing(sqlite3.connect(path)) as connection:
-            for statement in _SCHEMA_V1:
-                connection.execute(statement)
-            connection.execute(
-                """INSERT INTO accounts VALUES
-                   ('U100001', 'paper', 'ibkr', 1, 'strategy-one', NULL,
-                    '2026-11-01T00:00:00.000000Z', '2026-11-02T00:00:00.000000Z')"""
-            )
-            connection.execute(
-                """INSERT INTO runs VALUES
-                   ('legacy-run', 'legacy-batch', 'U100001', 'strategy-one', NULL,
-                    'paper', 'preview', 'dashboard', 'interrupted', NULL, NULL, NULL,
-                    '2026-11-03T00:00:00.000000Z', NULL, NULL, NULL)"""
-            )
-            connection.execute(
-                """INSERT INTO work_items VALUES
-                   ('legacy-work', 'U100001', 'preview', 'dashboard', 'interrupted',
-                    '2026-11-03T00:00:00.000000Z', ?, 'legacy-run', 'legacy message',
-                    '2026-11-03T00:00:00.000000Z',
-                    '2026-11-03T00:00:01.000000Z',
-                    '2026-11-03T00:00:02.000000Z')""",
-                (hashlib.sha256(b"legacy").hexdigest(),),
-            )
-            connection.execute(
-                """INSERT INTO web_sessions VALUES
-                   ('legacy-session', 'legacy-csrf', 1,
-                    '2026-11-03T00:00:00.000000Z',
-                    '2026-11-03T00:01:00.000000Z',
-                    '2026-11-03T12:00:00.000000Z')"""
-            )
-            connection.execute(
-                """INSERT INTO login_failures VALUES
-                   ('legacy-client', 3, '2026-11-03T00:00:00.000000Z', NULL)"""
-            )
-            connection.execute("PRAGMA user_version = 1")
-            connection.commit()
-        return path
 
     def test_schema_version_tables_indexes_and_pragmas(self):
         with closing(sqlite3.connect(self.path)) as connection:
@@ -220,6 +180,7 @@ class SQLiteStateTests(unittest.TestCase):
                     ("started_at", "TEXT", 0, 0),
                     ("finished_at", "TEXT", 0, 0),
                     ("result_json", "TEXT", 0, 0),
+                    ("estimated_cash_remaining", "REAL", 0, 0),
                 ],
             )
             self.assertEqual(
@@ -283,117 +244,6 @@ class SQLiteStateTests(unittest.TestCase):
             self.state.initialize()
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 99)
-
-    def test_populated_v1_migrates_to_v2_without_losing_state(self):
-        path = self.create_populated_v1_database()
-        migrated = SQLiteState(path)
-        migrated.initialize()
-
-        self.assertEqual(migrated.list_accounts("paper"), [PAPER])
-        item = migrated.get_work_item("legacy-work")
-        self.assertEqual(
-            item,
-            WorkItem(
-                work_id="legacy-work",
-                submission_id="legacy-work",
-                account_id="U100001",
-                action=WorkAction.PREVIEW,
-                source=WorkSource.DASHBOARD,
-                status=WorkStatus.INTERRUPTED,
-                execute_at="2026-11-03T00:00:00.000000Z",
-                request_token_hash=hashlib.sha256(b"legacy").hexdigest(),
-                run_id="legacy-run",
-                message="legacy message",
-                created_at="2026-11-03T00:00:00.000000Z",
-                started_at="2026-11-03T00:00:01.000000Z",
-                finished_at="2026-11-03T00:00:02.000000Z",
-            ),
-        )
-        self.assertEqual(migrated.get_run("legacy-run").status.value, "interrupted")
-        self.assertEqual(migrated.get_session("legacy-session").csrf_hash, "legacy-csrf")
-        self.assertEqual(migrated.get_login_failure("legacy-client").failure_count, 3)
-        migrated.initialize()
-        with closing(sqlite3.connect(path)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
-            self.assertEqual(
-                connection.execute("SELECT * FROM accounts").fetchone(),
-                (
-                    "U100001",
-                    "paper",
-                    "ibkr",
-                    1,
-                    "strategy-one",
-                    None,
-                    "2026-11-01T00:00:00.000000Z",
-                    "2026-11-02T00:00:00.000000Z",
-                ),
-            )
-            self.assertEqual(
-                connection.execute("SELECT * FROM runs").fetchone(),
-                (
-                    "legacy-run",
-                    "legacy-batch",
-                    "U100001",
-                    "strategy-one",
-                    None,
-                    "paper",
-                    "preview",
-                    "dashboard",
-                    "interrupted",
-                    None,
-                    None,
-                    None,
-                    "2026-11-03T00:00:00.000000Z",
-                    None,
-                    None,
-                    None,
-                ),
-            )
-            self.assertEqual(
-                connection.execute("SELECT * FROM web_sessions").fetchone(),
-                (
-                    "legacy-session",
-                    "legacy-csrf",
-                    1,
-                    "2026-11-03T00:00:00.000000Z",
-                    "2026-11-03T00:01:00.000000Z",
-                    "2026-11-03T12:00:00.000000Z",
-                ),
-            )
-            self.assertEqual(
-                connection.execute("SELECT * FROM login_failures").fetchone(),
-                ("legacy-client", 3, "2026-11-03T00:00:00.000000Z", None),
-            )
-            self.assertEqual(
-                connection.execute(
-                    "SELECT COUNT(*) FROM onboarding_initializations"
-                ).fetchone()[0],
-                0,
-            )
-
-    def test_failed_v1_migration_rolls_back_every_schema_change(self):
-        path = self.create_populated_v1_database("failed-v1.db")
-        state = SQLiteState(path)
-        broken_migration = (
-            "CREATE TABLE migration_probe (value TEXT)",
-            "THIS IS NOT VALID SQL",
-        )
-        with mock.patch("app.state.sqlite._MIGRATION_V1_TO_V2", broken_migration):
-            with self.assertRaises(StateError):
-                state.initialize()
-
-        with closing(sqlite3.connect(path)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
-            self.assertIsNone(
-                connection.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_probe'"
-                ).fetchone()
-            )
-            columns = [row[1] for row in connection.execute("PRAGMA table_info(work_items)")]
-            self.assertNotIn("submission_id", columns)
-            self.assertEqual(
-                connection.execute("SELECT COUNT(*) FROM work_items").fetchone()[0], 1
-            )
 
     def test_replace_mode_is_atomic_preserves_other_mode_and_cancels_changed_work(self):
         self.state.replace_all_accounts([PAPER, LIVE])
@@ -578,6 +428,7 @@ class SQLiteStateTests(unittest.TestCase):
         self.state.complete_work_item(item.work_id, final)
         stored = self.state.get_run(start.run_id)
         self.assertEqual(stored.result, final)
+        self.assertEqual(stored.estimated_cash_remaining, 123.45)
         self.assertEqual(self.state.get_work_item(item.work_id).status, WorkStatus.COMPLETED)
         receipt = self.state.get_work_submission(item.submission_id)
         self.assertEqual(receipt.items[0].run, stored)

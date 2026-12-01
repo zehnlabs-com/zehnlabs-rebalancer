@@ -37,7 +37,7 @@ The application code must have these focused modules:
 - The dashboard package contains HTTP routes, authentication, templates, and static assets. It must not contain trading calculations or broker calls.
 - An Account management module validates and saves complete Account configurations, discovers available Accounts and Strategies, and refreshes signal subscriptions.
 - A work-management module accepts dashboard requests and supplies due work to the existing scheduler and executor.
-- A SQLite state module owns schema migration and every SQL statement. Dashboard routes, the scheduler, the signal subscriber, and worker subprocesses must not access database tables directly.
+- A SQLite state module owns initial schema creation and every SQL statement. Dashboard routes, the scheduler, the signal subscriber, and worker subprocesses must not access database tables directly.
 - Existing broker connectors and the rebalance calculator remain independent of FastAPI and SQLite.
 
 Use explicit typed models for Account configuration, Work Items, stored Runs, dashboard sessions, and discovery results. Do not pass untyped dictionaries between the dashboard, application modules, and state module. Serialization is permitted only at the SQLite and HTTP edges.
@@ -47,7 +47,7 @@ Use this file ownership:
 - `rebalancer/app/main.py`: import-safe composition root and `python -m app.main` Uvicorn entry point;
 - `rebalancer/app/application.py`: the typed in-process interface used by dashboard routes for status, discovery, Account replacement, work submission/cancellation, and history queries;
 - `rebalancer/app/state/models.py`: durable-state models and enums;
-- `rebalancer/app/state/sqlite.py`: schema migrations and every SQL statement;
+- `rebalancer/app/state/sqlite.py`: the initial schema and every SQL statement;
 - `rebalancer/app/services/account_manager.py`: complete-set Account validation, persistence choreography, and Ably reconciliation;
 - `rebalancer/app/services/work_manager.py`: Work Item creation, idempotency, dispatch preparation, result persistence, and retry decisions;
 - `rebalancer/app/web/app.py`: FastAPI construction and lifespan;
@@ -63,7 +63,7 @@ Do not put SQL, allocation validation, subscription changes, scheduling decision
 `python -m app.main` must start Uvicorn on `0.0.0.0:$DASHBOARD_PORT` with exactly one worker. `DASHBOARD_PORT` is an integer deployment setting whose default is `18778`; the Compose deployment sets it to `18778`. FastAPI's lifespan must own the application lifecycle:
 
 1. Construct the immutable application configuration and environment-backed runtime settings.
-2. Open `/app/state/rebalancer.db`, apply schema migrations, enable foreign keys, and run `PRAGMA quick_check`.
+2. Open `/app/state/rebalancer.db`, initialize schema version 1 when the database is new, enable foreign keys, and run `PRAGMA quick_check`.
 3. Invalidate old dashboard sessions left by a previous process.
 4. Mark Work Items and Runs left in `running` state as `interrupted`; never replay them automatically.
 5. Load Account configuration for the current `TRADING_MODE` from SQLite.
@@ -74,7 +74,7 @@ Do not put SQL, allocation validation, subscription changes, scheduling decision
 
 Uvicorn must remain the only signal handler. The application must expose explicit non-blocking `start()` and idempotent `stop()` lifecycle methods so FastAPI can own startup and shutdown.
 
-The dashboard must remain usable when IBKR Gateway is unavailable, IBKR authentication is incomplete, the Zehnlabs key is missing or invalid, the dashboard password is missing or unusable, or no Accounts are configured. Those conditions must not terminate the web process. A missing or unusable dashboard password logs an error and leaves every dashboard login disabled. Invalid `TRADING_MODE` or `DASHBOARD_PORT` and an unavailable, unmigratable, or corrupt SQLite database are startup failures. Runtime settings must therefore represent missing operational credentials without using them until the related operation is requested.
+The dashboard must remain usable when IBKR Gateway is unavailable, IBKR authentication is incomplete, the Zehnlabs key is missing or invalid, the dashboard password is missing or unusable, or no Accounts are configured. Those conditions must not terminate the web process. A missing or unusable dashboard password logs an error and leaves every dashboard login disabled. Invalid `TRADING_MODE` or `DASHBOARD_PORT` and an unavailable, unsupported-version, or corrupt SQLite database are startup failures. Runtime settings must therefore represent missing operational credentials without using them until the related operation is requested.
 
 ## 5. Configuration and secrets
 
@@ -115,7 +115,7 @@ Use Python's standard `sqlite3` module. Do not add an ORM or a database server. 
 
 Only the parent `rebalancer` process may open the database. Process-pool workers continue to receive immutable Account/configuration inputs and return typed `AccountRunResult` values. They must not receive the database path or write durable state.
 
-Use parameterized SQL, UTC RFC 3339 timestamps ending in `Z`, explicit transactions for multi-row writes, `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = DELETE`, `PRAGMA synchronous = FULL`, and `PRAGMA user_version` for ordered, forward-only schema migrations. Use UUIDv4 for `work_id`, `submission_id`, and `batch_id`. Preserve the existing `new_run_id()` format, but generate each `run_id` in the parent and pass it to the worker. The current schema is version `2`. Version `1` databases migrate forward by replacing `work_items` atomically, preserving every row and using each legacy `work_id` as its `submission_id`; the migration also creates `onboarding_initializations` and advances `user_version` only after the complete transaction succeeds. A database whose `user_version` is newer than the application supports must fail startup. Startup must fail rather than silently replace or recreate a database that fails `PRAGMA quick_check` or a migration.
+Use parameterized SQL, UTC RFC 3339 timestamps ending in `Z`, explicit transactions for multi-row writes, `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = DELETE`, `PRAGMA synchronous = FULL`, and `PRAGMA user_version` to identify the schema. Use UUIDv4 for `work_id`, `submission_id`, and `batch_id`. Preserve the existing `new_run_id()` format, but generate each `run_id` in the parent and pass it to the worker. The complete initial schema is version `1` and is created only when `user_version` is `0`. There are no backward-compatible SQLite schema migrations; database files created by earlier development builds are unsupported and a deployment must provision a fresh state database instead of reusing them. A database whose `user_version` is newer than the application supports must fail startup. Startup must fail rather than silently replace or recreate a database that fails `PRAGMA quick_check`.
 
 Open a short-lived SQLite connection inside each state-module operation, apply the required connection PRAGMAs, commit or roll back, and close the connection before returning. State methods are synchronous, contain no `await`, and finish before any worker submission. Do not add `aiosqlite`, a thread pool, or a long-lived connection that a forked worker could inherit.
 
@@ -174,6 +174,7 @@ The only legal Work Item transitions are `pending -> running`, `pending -> cance
 - `started_at TEXT NULL`
 - `finished_at TEXT NULL`
 - `result_json TEXT NULL`
+- `estimated_cash_remaining REAL NULL`
 
 Create indexes on `(requested_at DESC)`, `(account_id, requested_at DESC)`, `status`, and `outcome`. Before any Preview or rebalance enters the process pool, the parent creates one `running` row per Account using parent-generated `run_id` and `batch_id` values. `requested_at` comes from the parent; the worker's typed result supplies the actual `started_at` and `finished_at`. A returned `AccountRunResult` changes the row to `terminal` and supplies the outcome, timestamps, and JSON payload. Startup changes leftover `running` rows to `interrupted` and leaves unavailable terminal fields null. Run rows deliberately have no foreign key to `accounts`, so deleting an Account does not delete its history.
 
@@ -181,7 +182,7 @@ Runs are normally inserted as `running`; the only permitted direct terminal inse
 
 Replace `AccountRunResult.record: dict` with an explicit, validated `RunRecord` model covering every field currently placed in that dictionary. `result_json` must be the lossless serialization of the complete typed result, not an independently assembled web payload.
 
-`RunRecord` must contain these typed fields: `run_id`, `account_id`, `strategy_name`, `mode`, `source`, `started_at`, `finished_at`, `outcome`, `failure_reason`, `error_message`, `raw_weights`, `scaled_weights`, `targets`, `replacement_set`, `state0`, `prices`, `V0`, `reserve`, `planned_sells`, `cash_base`, `V1`, `planned_buys`, `trimmed`, `executed`, and `notes`. Add nested typed models for the recorded Account state, positions, and per-symbol price evidence. Reuse `PlannedOrderOut`, `ExecutedOrder`, and `NoteOut` rather than defining duplicate order/note shapes.
+`RunRecord` must contain these typed fields: `run_id`, `account_id`, `strategy_name`, `mode`, `source`, `started_at`, `finished_at`, `outcome`, `failure_reason`, `error_message`, `raw_weights`, `scaled_weights`, `targets`, `replacement_set`, `state0`, `prices`, `V0`, `reserve`, `planned_sells`, `cash_base`, `V1`, `planned_buys`, `trimmed`, `executed`, `buy_orders`, `estimated_cash_remaining`, and `notes`. Add nested typed models for the recorded Account state, positions, per-symbol price evidence, sell fills, and buy acknowledgements. Live buy records retain the requested quantity, limit order details, acknowledgement result, broker status, and broker error details; they do not retain buy filled quantity or average fill price. Reuse the shared typed order and note models rather than defining duplicate shapes.
 
 Replace the current source literal with a `RunSource` enum containing `signal`, `dashboard`, `initial`, `scheduled`, and `retry`. Replace the current mode literal with a `RunMode` enum containing the existing `preview` and `live` values. Add a separate `WorkAction` enum containing `preview` and `rebalance`. Use these enums in Work Items, Runs, `AccountRunResult`, notifications, filters, and persistence; do not translate back to the removed `manual` source.
 
@@ -216,7 +217,7 @@ An initialization row is a durable idempotency receipt for the exact enabled Acc
 
 The SQLite state module must expose typed operations for:
 
-- initialization, migration, and integrity checking;
+- initial schema creation, idempotent initialization, and integrity checking;
 - listing all Accounts or Accounts for one trading mode;
 - atomically replacing the complete Account set for one trading mode while leaving the other mode unchanged;
 - creating, reading, listing, cancelling, transitioning, and pruning terminal Work Items;
@@ -293,7 +294,7 @@ The scheduler remains the single owner of pending-work dispatch:
 - Schedule for Next Market Open always uses source `scheduled` and that next execution time.
 - Existing retry decisions create a `retry` Work Item for the next market open instead of editing `scheduled.json`.
 
-Preserve retry-once for Signals only: a failed or market-closed Signal may create one pending `retry` rebalance for that Account. Dashboard and initial setup Runs are manual and never create an automatic retry; a `scheduled` or `retry` execution never creates another retry. If a pending rebalance already exists, it satisfies the Signal retry requirement and no second rebalance is created; add a note to the failed Run identifying the existing Work Item. A successful Signal, immediate dashboard rebalance, or immediate initial rebalance cancels any still-pending retry. Preview work never blocks creation of the one pending rebalance. Adding the same Account/action/execution time is idempotent.
+Preserve retry-once for Signals only: every failed or market-closed Signal creates one pending `retry` rebalance for that Account, independent of failure reason. Dashboard and Initial setup Runs never create an automatic retry; a `scheduled` or `retry` execution never creates another retry. If a pending rebalance already exists, it satisfies the Signal retry requirement and no second rebalance is created; add a note to the failed Run identifying the existing Work Item. A successful Signal, immediate dashboard rebalance, or immediate initial rebalance cancels any still-pending retry. Preview work never blocks creation of the one pending rebalance. Adding the same Account/action/execution time is idempotent.
 
 The scheduler must always arrange one date job for the earliest pending Work Item. After an insert, cancellation, or execution, it recalculates that job. When the job fires, it loads due pending items, selects at most one item per Account, and leaves the other item pending for the next dispatch. Selection order is `execute_at`, then action priority (`rebalance` before `preview`), then `created_at`, then `work_id`. Group the selected items by action and Strategy, sort groups by the same earliest-item order, and await each group to completion before starting the next group. This prevents two scheduler-created batches for one Strategy from racing each other and guarantees that an Account/client ID appears at most once in a dispatch cycle.
 
@@ -311,7 +312,7 @@ Refactor `StrategyExecutor.execute(...)` so its existing Strategy-running gate r
 
 Ably signal execution may continue to call the executor directly; it does not need a Work Item. The parent must still create its Run rows before process-pool submission and finish them afterward. Preserve the current behavior that drops a signal for a Strategy already running.
 
-Update notification rendering for every new source and failure reason. Use the user-facing labels `Signal`, `Dashboard`, `Initial setup`, `Scheduled`, and `Next-open retry` for the corresponding `RunSource` values. Render `STRATEGY_BUSY` as “The Strategy was already running; this request did not reach the broker.” Dashboard/scheduled busy results follow the existing failed-Run notification path; dropped duplicate Signals retain the existing log-only behavior.
+Update notification rendering for every new source and failure reason. Use the user-facing labels `Signal`, `Dashboard`, `Initial setup`, `Scheduled`, and `Next-open retry` for the corresponding `RunSource` values. Render `STRATEGY_BUSY` as “The strategy was already running; this request did not reach the broker.” Dashboard/scheduled busy results follow the existing failed-Run notification path; dropped duplicate Signals retain the existing log-only behavior.
 
 ### 8.3 Retention
 
@@ -524,12 +525,12 @@ All existing calculation, connector, execution, notification, and safety tests m
 
 ### 13.2 SQLite tests
 
-- A new temporary database migrates to the expected `user_version` and exact schema.
+- A new temporary database initializes to `user_version = 1` with the exact complete schema.
 - Initialization is idempotent; reopening preserves Accounts, pending work, login throttles, and Runs.
 - Foreign keys are enabled on every connection.
 - Every connection uses `DELETE` journaling and `FULL` synchronous durability, closes before return, and no connection/store object crosses the process-pool seam.
 - A database with a newer unsupported `user_version` fails startup without modification.
-- A failed migration or failed `quick_check` stops startup without recreating the file.
+- A failed initial schema transaction or failed `quick_check` stops startup without recreating the file.
 - Replacing one mode's Account set is atomic and leaves the other mode unchanged.
 - Invalid or injected values cannot escape parameterized queries or violate constraints.
 - Account deletion, disablement, or Strategy/Replacement-Set change cancels pending work in the Account-save transaction but retains Runs.
@@ -619,7 +620,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
   variable, `secret(32)`, `RAILWAY_RUN_UID`, port, replica, teardown, restart-policy, pinned image,
   disabled auto-update, and health-check contract in section 12.3; the deployment checklist covers
   backup schedules for both services.
-- Migration tests prove only Account YAML imports; documentation detects/explains changed `config.yaml` values and requires acceptance of code defaults, pending schedules require recreation, manual files never replay, and legacy Run files remain unchanged in the backup.
+- Legacy-data tests cover only Account YAML imports; there are no SQLite schema migration tests. Documentation detects/explains changed `config.yaml` values and requires acceptance of code defaults, pending schedules require recreation, manual files never replay, and legacy Run files remain unchanged in the backup.
 
 ## 14. End-to-end acceptance scenarios
 
@@ -641,6 +642,6 @@ The implementation is complete only when all of these scenarios pass:
 
 ## 15. Deliverables and validation command
 
-The implementation must include code, schema migrations, templates/assets, updated tests, updated Compose/image configuration, Railway template definition, README and environment documentation, and updated domain/architecture documentation in the same change.
+The implementation must include code, the complete initial SQLite schema, templates/assets, updated tests, updated Compose/image configuration, Railway template definition, README and environment documentation, and updated domain/architecture documentation in the same change.
 
 Add `tools/validate.sh` as the single documented validation command. It must run formatting/linting if configured, the complete Python suite with `PYTHONPATH=rebalancer`, `docker compose config`, and the production-image smoke test. It must return nonzero on any failure and must be the command used for final implementation validation.

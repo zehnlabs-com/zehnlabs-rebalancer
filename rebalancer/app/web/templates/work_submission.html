@@ -9,7 +9,7 @@
 
 {% set expired_items = receipt.items|rejectattr("history_retained")|list %}
 {% if expired_items %}
-  {% call ui.alert('warning', 'Archived record') %}<p>Current action and Run history has expired. This record shows the actions originally created.</p>{% endcall %}
+  {% call ui.alert('warning', 'Archived record') %}<p>Current action and run history has expired. This record shows the actions originally created.</p>{% endcall %}
 {% endif %}
 
 <div class="table-shell" role="region" tabindex="0" aria-label="Submitted account actions table">

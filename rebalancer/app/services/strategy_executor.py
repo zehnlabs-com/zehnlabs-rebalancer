@@ -230,7 +230,7 @@ class StrategyExecutor:
                     reason=FailureReason.WORKER_CRASHED,
                     error=(
                         "The worker process stopped unexpectedly. Orders may have been placed; "
-                        "check the Account."
+                        "check the account."
                     ),
                 )
                 for start in starts
@@ -259,7 +259,7 @@ class StrategyExecutor:
             if len(by_id) != len(worker_results) or set(by_id) != {
                 start.run_id for start in starts
             }:
-                raise ValueError("worker result IDs did not match submitted Runs")
+                raise ValueError("worker result IDs did not match submitted runs")
             return [by_id[start.run_id] for start in starts]
         except Exception as exc:
             self.logger.error(

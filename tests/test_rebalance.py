@@ -1,5 +1,6 @@
 """WP6 acceptance tests: rebalance_account with fakes (PRD §8)."""
 
+import asyncio
 import io
 import logging
 import sys
@@ -34,6 +35,7 @@ from app.rebalance import (  # noqa: E402
     rebalance_account as _rebalance_account,
 )
 from app.results import (  # noqa: E402
+    BuyAcknowledgement,
     INTERNAL_ERROR_MESSAGE,
     FailureReason,
     RunMode,
@@ -93,7 +95,8 @@ def cfg(reserve_percent=0.25) -> AppConfig:
             "minimum_cash_reserve_percent": reserve_percent,
             "buy_slippage_percent": 0.5,
             "optimization_timeout_seconds": 10.0,
-            "order_timeout_seconds": 10,
+            "sell_order_timeout_seconds": 10,
+            "buy_order_timeout_seconds": 1,
             "order_status_check_interval_seconds": 0.1,
             "cancel_confirm_timeout_seconds": 1,
             "cash_update_timeout_seconds": 0,
@@ -102,9 +105,20 @@ def cfg(reserve_percent=0.25) -> AppConfig:
     # speed up the never-fill timeout test without weakening production validation
     return c.model_copy(
         update={
-            "trading": c.trading.model_copy(update={"order_timeout_seconds": 0})
+            "trading": c.trading.model_copy(update={
+                "sell_order_timeout_seconds": 0,
+            })
         }
     )
+
+
+def with_buy_timeout(seconds: float) -> AppConfig:
+    config = cfg()
+    return config.model_copy(update={
+        "trading": config.trading.model_copy(
+            update={"buy_order_timeout_seconds": seconds}
+        )
+    })
 
 
 def make_deps(conn, clock, allocs=None, app_config=None):
@@ -145,12 +159,16 @@ class HappyPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
         self.assertEqual(conn.cancel_calls, 1)
         self.assertEqual(conn.closes, 1)
-        self.assertEqual(len(result.executed), 4)  # 1 sell + 3 buys
-        sell = next(e for e in result.executed if e.symbol == "XLE")
+        self.assertEqual(len(result.executed), 1)
+        self.assertEqual(len(result.buy_orders), 3)
+        sell = result.executed[0]
         self.assertEqual(sell.filled_quantity, 100)
         self.assertEqual(sell.average_fill_price, 84.95)
         self.assertEqual(result.record.cash_base, 10995.0)
-        self.assertAlmostEqual(result.cash_end, 355.0, places=2)
+        expected_cash = result.record.cash_base - sum(
+            order.quantity * order.limit_price for order in result.planned_buys
+        )
+        self.assertAlmostEqual(result.estimated_cash_remaining, expected_cash, places=2)
         self.assertAlmostEqual(result.value_end, 104026.45, places=2)
         self.assertEqual([o.symbol for o in result.planned_sells], ["XLE"])
         self.assertEqual(len(result.planned_buys), 3)
@@ -190,7 +208,8 @@ class WorkerLoggingTests(unittest.IsolatedAsyncioTestCase):
         result, out, tag = await self._run_captured(conn, "live")
         self.assertIn(f"{tag} PLAN sells: XLE -100", out)
         self.assertIn(f"{tag} PLAN buys: GLD +23", out)
-        self.assertIn(f"{tag} outcome: SUCCEEDED value_end=104,026.45 cash_end=355.00", out)
+        self.assertIn(f"{tag} outcome: SUCCEEDED value_end=104,026.45", out)
+        self.assertIn("estimated_cash_remaining=", out)
         self.assertEqual(out.count("outcome:"), 1)
 
     async def test_preview_and_failure_log_their_outcome(self):
@@ -423,7 +442,7 @@ class BuyTrimmingPropagationTests(unittest.IsolatedAsyncioTestCase):
                     result,
                     NotificationContext(kind=notification_kind),
                 )
-                self.assertIn(warnings[0], message.body)
+                self.assertNotIn(warnings[0], message.body)
                 self.assertNotIn("C skipped", message.body)
                 self.assertNotIn("C reduced", message.body)
 
@@ -576,22 +595,242 @@ class OrderFailureTests(unittest.IsolatedAsyncioTestCase):
         conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
         result = await rebalance_account(ACCOUNT, "live", "signal", make_deps(conn, open_clock()))
         self.assertEqual(result.failure_reason, FailureReason.ORDERS_FAILED)
-        self.assertNotIn("synthetic-secret", result.model_dump_json())
+        self.assertIn("synthetic-secret", result.model_dump_json())
         self.assertEqual(len(conn.placed), 1)  # only the sell was placed
         self.assertEqual(len(result.executed), 1)
         self.assertEqual(result.executed[0].status, "REJECTED")
-        self.assertEqual(result.executed[0].message if hasattr(result.executed[0], "message") else None, None)
+        self.assertEqual(result.executed[0].broker_error_message, "synthetic-secret")
+        self.assertTrue(any(
+            "synthetic-secret" in note.text for note in result.notes
+        ))
 
     async def test_buy_timeout_does_not_cancel(self):
         fills = dict(FILLS)
         fills["TLT"] = ("never", None)
         conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
-        result = await rebalance_account(ACCOUNT, "live", "signal", make_deps(conn, open_clock()))
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(conn, open_clock(), app_config=with_buy_timeout(0)),
+        )
         self.assertEqual(result.failure_reason, FailureReason.ORDERS_TIMED_OUT)
         # RUN-2: no cancel on failure; the only cancel was the step-6 own-order cancel.
         self.assertEqual(conn.cancel_calls, 1)
-        tlt = next(e for e in result.executed if e.symbol == "TLT")
-        self.assertEqual(tlt.status, "WORKING")
+        tlt = next(e for e in result.buy_orders if e.symbol == "TLT")
+        self.assertEqual(tlt.acknowledgement, "not_acknowledged")
+
+
+class BuyAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
+    async def test_accepted_broker_states_finish_without_waiting_for_fills(self):
+        for kind in ("pre_submitted", "submitted", "fill"):
+            with self.subTest(kind=kind):
+                payload = (1.0, 100.0) if kind != "fill" else 100.0
+                fills = {
+                    "XLE": ("fill", 84.95),
+                    "GLD": (kind, payload),
+                    "SPY": (kind, payload),
+                    "TLT": (kind, payload),
+                }
+                conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
+
+                result = await rebalance_account(
+                    ACCOUNT, "live", "signal", make_deps(conn, open_clock())
+                )
+
+                self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+                self.assertTrue(result.buy_orders)
+                self.assertEqual(
+                    {order.acknowledgement for order in result.buy_orders},
+                    {BuyAcknowledgement.ACCEPTED},
+                )
+                self.assertEqual(conn.cancel_calls, 1)
+                self.assertEqual(conn.refresh_account_state_calls, 0)
+
+    async def test_pending_blank_and_unknown_states_fail_after_batch_deadline(self):
+        for kind in ("api_pending", "pending_submit", "pending_cancel", "blank", "unknown"):
+            with self.subTest(kind=kind):
+                fills = dict(FILLS)
+                fills["GLD"] = (kind, None)
+                conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
+
+                result = await rebalance_account(
+                    ACCOUNT,
+                    "live",
+                    "signal",
+                    make_deps(conn, open_clock(), app_config=with_buy_timeout(0)),
+                )
+
+                self.assertEqual(result.failure_reason, FailureReason.ORDERS_TIMED_OUT)
+                gl = next(order for order in result.buy_orders if order.symbol == "GLD")
+                self.assertEqual(gl.acknowledgement, BuyAcknowledgement.NOT_ACKNOWLEDGED)
+                self.assertIn("may still be active", result.error_message)
+                self.assertNotIn("reject", result.error_message.lower())
+
+    async def test_terminal_and_placement_failures_fail_immediately(self):
+        cases = (
+            ("cancelled", FailureReason.ORDERS_FAILED, BuyAcknowledgement.REJECTED),
+            ("api_cancelled", FailureReason.ORDERS_FAILED, BuyAcknowledgement.REJECTED),
+            ("reject", FailureReason.ORDERS_FAILED, BuyAcknowledgement.REJECTED),
+            ("placement_error", FailureReason.ORDER_PLACEMENT_FAILED,
+             BuyAcknowledgement.NOT_PLACED),
+        )
+        for kind, reason, acknowledgement in cases:
+            with self.subTest(kind=kind):
+                fills = dict(FILLS)
+                fills["GLD"] = (
+                    kind,
+                    (201, "synthetic broker rejection")
+                    if kind in {"reject", "placement_error"}
+                    else None,
+                )
+                conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
+
+                result = await rebalance_account(
+                    ACCOUNT, "live", "signal", make_deps(conn, open_clock())
+                )
+
+                self.assertEqual(result.failure_reason, reason)
+                gl = next(order for order in result.buy_orders if order.symbol == "GLD")
+                self.assertEqual(gl.acknowledgement, acknowledgement)
+
+    async def test_submitted_warning_is_accepted_and_preserved(self):
+        fills = dict(FILLS)
+        fills["GLD"] = ("submitted_error", (2109, "Order held outside RTH"))
+        conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
+
+        result = await rebalance_account(
+            ACCOUNT, "live", "signal", make_deps(conn, open_clock())
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+        gl = next(order for order in result.buy_orders if order.symbol == "GLD")
+        self.assertEqual(gl.acknowledgement, BuyAcknowledgement.ACCEPTED)
+        self.assertEqual(gl.broker_error_code, 2109)
+        self.assertEqual(gl.broker_error_message, "Order held outside RTH")
+        self.assertTrue(any(
+            "2109: Order held outside RTH" in note.text for note in result.notes
+        ))
+
+    async def test_acknowledgement_deadline_starts_after_complete_buy_placement(self):
+        fills = {
+            "XLE": ("fill", 84.95),
+            "GLD": ("submitted", (0.0, None)),
+            "SPY": ("submitted", (0.0, None)),
+            "TLT": ("submitted", (0.0, None)),
+        }
+        conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
+        original_place = conn.place
+
+        async def delayed_place(order):
+            if order.side == Side.BUY:
+                await asyncio.sleep(0.05)
+            return await original_place(order)
+
+        conn.place = delayed_place
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(conn, open_clock(), app_config=with_buy_timeout(0.1)),
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+        self.assertTrue(result.buy_orders)
+        self.assertEqual(
+            {order.acknowledgement for order in result.buy_orders},
+            {BuyAcknowledgement.ACCEPTED},
+        )
+        self.assertEqual(
+            {order.broker_status for order in result.buy_orders}, {"Submitted"}
+        )
+
+    async def test_partial_acceptance_preserves_orders_and_broker_error(self):
+        fills = dict(FILLS)
+        fills["GLD"] = ("submitted", (1.0, 250.0))
+        fills["SPY"] = ("reject", (201, "Order rejected by broker"))
+        fills["TLT"] = ("pending_submit", None)
+        conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
+
+        result = await rebalance_account(
+            ACCOUNT, "live", "signal", make_deps(conn, open_clock())
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.FAILED)
+        self.assertEqual(conn.cancel_calls, 1)
+        by_symbol = {order.symbol: order for order in result.buy_orders}
+        self.assertEqual(by_symbol["GLD"].acknowledgement, BuyAcknowledgement.ACCEPTED)
+        self.assertEqual(by_symbol["SPY"].acknowledgement, BuyAcknowledgement.REJECTED)
+        self.assertEqual(by_symbol["TLT"].acknowledgement,
+                         BuyAcknowledgement.NOT_ACKNOWLEDGED)
+        self.assertEqual(by_symbol["SPY"].broker_error_code, 201)
+        self.assertEqual(by_symbol["SPY"].broker_error_message, "Order rejected by broker")
+        self.assertTrue(any(
+            "201: Order rejected by broker" in note.text for note in result.notes
+        ))
+        restored = type(result).model_validate_json(result.model_dump_json())
+        self.assertEqual(restored.buy_orders, result.buy_orders)
+
+    async def test_live_run_uses_refreshed_state_after_earlier_order_cancellation(self):
+        stale = AccountState(
+            account_id=ACCOUNT.account_id,
+            cash=100.0,
+            net_liquidation=100.0,
+            positions=(),
+        )
+        fresh = AccountState(
+            account_id=ACCOUNT.account_id,
+            cash=1000.0,
+            net_liquidation=1000.0,
+            positions=(),
+        )
+        allocations = FakeAllocations({ACCOUNT.strategy_name: {"SPY": 1.0}})
+        conn = FakeBrokerConnection(
+            state=stale,
+            refreshed_state=fresh,
+            quotes={"SPY": QUOTES["SPY"]},
+            fill={"SPY": ("submitted", (0.0, None))},
+            working=[WorkingOrder("SPY", Side.BUY, 1, own=True)],
+        )
+
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(conn, open_clock(), allocs=allocations),
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+        self.assertEqual(conn.refresh_account_state_calls, 1)
+        self.assertEqual(result.record.state0.cash, 1000.0)
+        self.assertEqual(conn.cancel_calls, 1)
+
+    async def test_ftls_submitted_partial_quantity_succeeds_without_fill_wait(self):
+        state = AccountState(
+            account_id=ACCOUNT.account_id,
+            cash=66_340.0,
+            net_liquidation=66_340.0,
+            positions=(),
+        )
+        allocations = FakeAllocations({ACCOUNT.strategy_name: {"FTLS": 1.0}})
+        conn = FakeBrokerConnection(
+            state=state,
+            quotes={"FTLS": Quote("FTLS", bid=10.0, ask=10.0)},
+            fill={"FTLS": ("submitted", (2304.0, 10.0))},
+        )
+
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(conn, open_clock(), allocs=allocations),
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+        self.assertEqual(result.planned_buys[0].symbol, "FTLS")
+        self.assertEqual(result.planned_buys[0].quantity, 6584)
+        self.assertEqual(result.buy_orders[0].broker_status, "Submitted")
+        self.assertFalse(hasattr(result.buy_orders[0], "filled_quantity"))
 
 
 class CashTests(unittest.IsolatedAsyncioTestCase):

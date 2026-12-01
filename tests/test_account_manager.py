@@ -155,7 +155,7 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
         account = AccountConfig(
             account_id="U999999", type="paper", strategy_name="strategy-one"
         )
-        with self.assertRaisesRegex(ValueError, "Discover managed IBKR Accounts"):
+        with self.assertRaisesRegex(ValueError, "Discover managed IBKR accounts"):
             await self.manager.save([account])
         self.assertEqual(self.state.list_accounts(), [])
 
@@ -329,7 +329,7 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
             sorted(parse_accounts_yaml(document), key=lambda account: account.account_id),
         )
         self.assertNotIn("synthetic-key", exported)
-        with self.assertRaisesRegex(Exception, "only before Accounts exist"):
+        with self.assertRaisesRegex(Exception, "only before accounts exist"):
             await self.manager.import_yaml(document)
 
     @patch("app.services.account_manager.AllocationsClient", FakeAllocationsClient)

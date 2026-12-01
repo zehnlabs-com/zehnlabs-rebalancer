@@ -77,8 +77,12 @@ class TradingConfig(BaseModel):
         default=10.0, ge=0.1, le=60.0,
         description="Time limit passed to each portfolio optimization solve",
     )
-    order_timeout_seconds: int = Field(
-        default=300, ge=10, le=3600, description="Per-leg order completion timeout"
+    sell_order_timeout_seconds: int = Field(
+        default=300, ge=10, le=3600, description="Sell-order completion timeout"
+    )
+    buy_order_timeout_seconds: int = Field(
+        default=30, ge=1, le=300,
+        description="Single acknowledgement deadline for the complete buy set",
     )
     order_status_check_interval_seconds: float = Field(
         default=2.0, ge=0.1, le=30, description="Delay between order status polls"

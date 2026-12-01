@@ -24,6 +24,7 @@ from broker_connector_base import (
     Position,
     Quote,
     OrderRequest,
+    OrderPlacementError,
     OrderState,
     OrderStatus,
     Side,
@@ -108,9 +109,8 @@ class FakeAllocations:
 class _FillRule:
     """Scripted fill behaviour for a symbol.
 
-    kind in {"fill", "partial", "never", "reject"}. payload is a fill price
-    (fill), a (filled_qty, price) tuple (partial), None (never), or an error
-    message (reject).
+    ``kind`` can describe a fill or a raw broker acknowledgement state. Payload
+    carries fill data or a broker error, depending on the kind.
     """
 
     kind: str
@@ -135,6 +135,7 @@ class FakeBrokerConnection(BrokerConnection):
         working: Sequence[WorkingOrder] = (),
         cancel_confirmed: bool = True,
         cash_factor: float = 1.0,
+        refreshed_state: AccountState | None = None,
     ):
         self.account_id = account_id
         self._state = state or AccountState(
@@ -147,6 +148,7 @@ class FakeBrokerConnection(BrokerConnection):
         self._working = list(working)  # own + foreign working orders
         self._cancel_confirmed = cancel_confirmed
         self._cash_factor = cash_factor  # fraction of sell proceeds visible in cash
+        self._refreshed_state = refreshed_state
 
         self._orders: dict[str, OrderState] = {}  # handle -> order state
         self._next_handle = 0
@@ -157,6 +159,7 @@ class FakeBrokerConnection(BrokerConnection):
         self.placed: list[OrderRequest] = []
         self.cancel_calls = 0
         self.account_state_calls = 0
+        self.refresh_account_state_calls = 0
 
     # ---- lifecycle ------------------------------------------------------ #
     async def connect(self) -> None:
@@ -180,6 +183,12 @@ class FakeBrokerConnection(BrokerConnection):
             positions=self._state.positions,
         )
 
+    async def refresh_account_state(self) -> AccountState:
+        self.refresh_account_state_calls += 1
+        if self._refreshed_state is not None:
+            self._state = self._refreshed_state
+        return await self.account_state()
+
     async def quotes(self, symbols: Collection[str]) -> dict[str, Quote]:
         return {s: self._quotes[s] for s in symbols if s in self._quotes}
 
@@ -197,22 +206,63 @@ class FakeBrokerConnection(BrokerConnection):
     # ---- orders --------------------------------------------------------- #
     async def place(self, order: OrderRequest) -> str:
         self.placed.append(order)
+        rule = self._fill.get(order.symbol, _FillRule("fill", 100.0))
+        if rule.kind == "placement_error":
+            if isinstance(rule.payload, tuple):
+                code, message = rule.payload
+            else:
+                code, message = None, str(rule.payload or "Order placement failed")
+            raise OrderPlacementError(message, code=code)
         handle = str(self._next_handle)
         self._next_handle += 1
-        rule = self._fill.get(order.symbol, _FillRule("fill", 100.0))
         if rule.kind == "fill":
-            status = OrderStatus.FILLED
-            filled, avg, message = order.quantity, rule.payload or 100.0, None
+            status, broker_status = OrderStatus.FILLED, "Filled"
+            filled, avg = order.quantity, rule.payload or 100.0
+            error_code, error_message = None, None
         elif rule.kind == "partial":
             loaded = rule.payload or (0.0, 100.0)
             filled, avg = loaded
             status = OrderStatus.FILLED if filled >= order.quantity else OrderStatus.WORKING
-            message = None
+            broker_status = "Filled" if status == OrderStatus.FILLED else "Submitted"
+            error_code, error_message = None, None
         elif rule.kind == "never":
-            status, filled, avg, message = OrderStatus.WORKING, 0.0, None, None
-        else:  # reject
+            status, broker_status = OrderStatus.WORKING, "PendingSubmit"
+            filled, avg, error_code, error_message = 0.0, None, None, None
+        elif rule.kind in {
+            "pre_submitted", "submitted", "api_pending", "pending_submit",
+            "pending_cancel", "blank", "unknown", "submitted_error",
+        }:
+            raw_statuses = {
+                "pre_submitted": "PreSubmitted",
+                "submitted": "Submitted",
+                "api_pending": "ApiPending",
+                "pending_submit": "PendingSubmit",
+                "pending_cancel": "PendingCancel",
+                "blank": "",
+                "unknown": "SyntheticUnknown",
+                "submitted_error": "Submitted",
+            }
+            status, broker_status = OrderStatus.WORKING, raw_statuses[rule.kind]
+            if rule.kind == "submitted_error":
+                filled, avg = 0.0, None
+                error_code, error_message = rule.payload
+            elif isinstance(rule.payload, tuple):
+                filled, avg = rule.payload
+                error_code, error_message = None, None
+            else:
+                filled, avg = 0.0, None
+                error_code, error_message = None, None
+        elif rule.kind in {"cancelled", "api_cancelled"}:
+            status = OrderStatus.CANCELLED
+            broker_status = "Cancelled" if rule.kind == "cancelled" else "ApiCancelled"
+            filled, avg, error_code, error_message = 0.0, None, None, None
+        else:  # reject / inactive
             status, filled, avg = OrderStatus.REJECTED, 0.0, None
-            message = rule.payload
+            broker_status = "Inactive"
+            if isinstance(rule.payload, tuple):
+                error_code, error_message = rule.payload
+            else:
+                error_code, error_message = None, rule.payload
         self._orders[handle] = OrderState(
             handle=handle,
             symbol=order.symbol,
@@ -221,7 +271,9 @@ class FakeBrokerConnection(BrokerConnection):
             status=status,
             filled_quantity=filled,
             average_fill_price=avg,
-            message=message,
+            broker_status=broker_status,
+            broker_error_code=error_code,
+            broker_error_message=error_message,
         )
         return handle
 

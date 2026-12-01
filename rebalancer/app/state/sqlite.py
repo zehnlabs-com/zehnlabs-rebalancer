@@ -32,7 +32,7 @@ from .models import (
     utc_now_text,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 1
 RETENTION_DAYS = 30
 MAX_RUN_QUERY_LIMIT = 200
 
@@ -45,7 +45,7 @@ class OutstandingWorkError(StateError):
     """Another token already owns the Account/action outstanding slot."""
 
     def __init__(self, existing: WorkItem):
-        super().__init__("An outstanding request already exists for this Account and action.")
+        super().__init__("An outstanding request already exists for this account and action.")
         self.existing = existing
 
 
@@ -76,7 +76,8 @@ _SCHEMA_V1 = (
         requested_at TEXT NOT NULL,
         started_at TEXT NULL,
         finished_at TEXT NULL,
-        result_json TEXT NULL
+        result_json TEXT NULL,
+        estimated_cash_remaining REAL NULL
     )""",
     "CREATE INDEX runs_requested_at_idx ON runs(requested_at DESC)",
     "CREATE INDEX runs_account_requested_at_idx ON runs(account_id, requested_at DESC)",
@@ -84,6 +85,7 @@ _SCHEMA_V1 = (
     "CREATE INDEX runs_outcome_idx ON runs(outcome)",
     """CREATE TABLE work_items (
         work_id TEXT PRIMARY KEY,
+        submission_id TEXT NOT NULL,
         account_id TEXT NOT NULL,
         action TEXT NOT NULL CHECK (action IN ('preview', 'rebalance')),
         source TEXT NOT NULL CHECK (source IN ('dashboard', 'initial', 'scheduled', 'retry')),
@@ -98,6 +100,7 @@ _SCHEMA_V1 = (
     )""",
     "CREATE INDEX work_items_status_execute_at_idx ON work_items(status, execute_at)",
     "CREATE INDEX work_items_account_id_idx ON work_items(account_id)",
+    "CREATE INDEX work_items_submission_id_idx ON work_items(submission_id)",
     """CREATE UNIQUE INDEX work_items_outstanding_account_action_idx
        ON work_items(account_id, action) WHERE status IN ('pending', 'running')""",
     """CREATE TABLE web_sessions (
@@ -114,63 +117,14 @@ _SCHEMA_V1 = (
         window_started_at TEXT NOT NULL,
         blocked_until TEXT NULL
     )""",
-)
-
-_WORK_ITEMS_V2_SQL = """CREATE TABLE work_items (
-        work_id TEXT PRIMARY KEY,
-        submission_id TEXT NOT NULL,
-        account_id TEXT NOT NULL,
-        action TEXT NOT NULL CHECK (action IN ('preview', 'rebalance')),
-        source TEXT NOT NULL CHECK (source IN ('dashboard', 'initial', 'scheduled', 'retry')),
-        status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'completed', 'cancelled', 'interrupted')),
-        execute_at TEXT NOT NULL,
-        request_token_hash TEXT NOT NULL UNIQUE,
-        run_id TEXT NULL REFERENCES runs(run_id) ON DELETE SET NULL,
-        message TEXT NULL,
-        created_at TEXT NOT NULL,
-        started_at TEXT NULL,
-        finished_at TEXT NULL
-    )"""
-
-_WORK_ITEMS_V2_INDEXES = (
-    "CREATE INDEX work_items_status_execute_at_idx ON work_items(status, execute_at)",
-    "CREATE INDEX work_items_account_id_idx ON work_items(account_id)",
-    "CREATE INDEX work_items_submission_id_idx ON work_items(submission_id)",
-    """CREATE UNIQUE INDEX work_items_outstanding_account_action_idx
-       ON work_items(account_id, action) WHERE status IN ('pending', 'running')""",
-)
-
-_ONBOARDING_INITIALIZATIONS_SQL = """CREATE TABLE onboarding_initializations (
+    """CREATE TABLE onboarding_initializations (
         trading_mode TEXT NOT NULL CHECK (trading_mode IN ('paper', 'live')),
         configuration_fingerprint TEXT NOT NULL,
         submission_id TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL,
         created_items_json TEXT NOT NULL,
         PRIMARY KEY (trading_mode, configuration_fingerprint)
-    )"""
-
-# The first six v1 statements create Accounts, Runs, and Run indexes; the final
-# two create session and throttle tables. Work Items are the only replacement.
-_SCHEMA_V2 = (
-    *_SCHEMA_V1[:6],
-    _WORK_ITEMS_V2_SQL,
-    *_WORK_ITEMS_V2_INDEXES,
-    *_SCHEMA_V1[10:],
-    _ONBOARDING_INITIALIZATIONS_SQL,
-)
-
-_MIGRATION_V1_TO_V2 = (
-    _WORK_ITEMS_V2_SQL.replace("work_items (", "work_items_v2 (", 1),
-    """INSERT INTO work_items_v2
-       (work_id, submission_id, account_id, action, source, status, execute_at,
-        request_token_hash, run_id, message, created_at, started_at, finished_at)
-       SELECT work_id, work_id, account_id, action, source, status, execute_at,
-              request_token_hash, run_id, message, created_at, started_at, finished_at
-       FROM work_items""",
-    "DROP TABLE work_items",
-    "ALTER TABLE work_items_v2 RENAME TO work_items",
-    *_WORK_ITEMS_V2_INDEXES,
-    _ONBOARDING_INITIALIZATIONS_SQL,
+    )""",
 )
 
 _WORK_ITEM_LIST_ADAPTER = TypeAdapter(tuple[WorkItem, ...])
@@ -220,19 +174,9 @@ class SQLiteState:
             if version == 0:
                 try:
                     connection.execute("BEGIN")
-                    for statement in _SCHEMA_V2:
+                    for statement in _SCHEMA_V1:
                         connection.execute(statement)
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                    connection.commit()
-                except BaseException:
-                    connection.rollback()
-                    raise
-            elif version == 1:
-                try:
-                    connection.execute("BEGIN")
-                    for statement in _MIGRATION_V1_TO_V2:
-                        connection.execute(statement)
-                    connection.execute("PRAGMA user_version = 2")
                     connection.commit()
                 except BaseException:
                     connection.rollback()
@@ -310,7 +254,7 @@ class SQLiteState:
                                message = ?, finished_at = ?
                                WHERE status = 'pending' AND account_id IN ({placeholders})""",
                         (
-                            "Cancelled because the Account configuration changed.",
+                            "Cancelled because the account configuration changed.",
                             timestamp,
                             *sorted(affected),
                         ),
@@ -353,7 +297,7 @@ class SQLiteState:
             try:
                 connection.execute("BEGIN")
                 if connection.execute("SELECT 1 FROM accounts LIMIT 1").fetchone() is not None:
-                    raise StateError("Account YAML import is available only before Accounts exist.")
+                    raise StateError("Account YAML import is available only before accounts exist.")
                 for account in accounts:
                     connection.execute(
                         """INSERT INTO accounts
@@ -434,7 +378,7 @@ class SQLiteState:
         for item in items:
             self._validate_new_work_item(item)
         if items and len({item.submission_id for item in items}) != 1:
-            raise ValueError("Bulk Work Items must share one submission ID.")
+            raise ValueError("Bulk work items must share one submission ID.")
         creations: list[WorkCreation] = []
         with self._connection() as connection:
             try:
@@ -470,7 +414,7 @@ class SQLiteState:
                             raise OutstandingWorkError(self._work(outstanding))
                         raise
                 if creations and len({entry.item.submission_id for entry in creations}) != 1:
-                    raise StateError("Bulk Work Items did not resolve to one submission.")
+                    raise StateError("Bulk work items did not resolve to one submission.")
                 connection.commit()
                 return creations
             except BaseException:
@@ -497,10 +441,10 @@ class SQLiteState:
                     connection, trading_mode
                 )
                 if current_fingerprint != configuration_fingerprint:
-                    raise StateError("The Account configuration changed; Preview it again.")
+                    raise StateError("The account configuration changed; preview it again.")
                 if tuple(sorted(account_ids)) != enabled_account_ids:
                     raise StateError(
-                        "Initial Work Items must exactly match the enabled Accounts."
+                        "Initial work items must exactly match the enabled accounts."
                     )
                 row = connection.execute(
                     """SELECT submission_id, created_items_json
@@ -544,7 +488,7 @@ class SQLiteState:
                 )
         submission_ids = {item.submission_id for item in items}
         if len(submission_ids) != 1:
-            raise ValueError("Initial Work Items must share one submission ID.")
+            raise ValueError("Initial work items must share one submission ID.")
         submission_id = next(iter(submission_ids))
 
         with self._connection() as connection:
@@ -554,12 +498,12 @@ class SQLiteState:
                     connection, trading_mode
                 )
                 if current_fingerprint != configuration_fingerprint:
-                    raise StateError("The Account configuration changed; Preview it again.")
+                    raise StateError("The account configuration changed; preview it again.")
                 if not enabled_account_ids:
-                    raise StateError("At least one enabled Account is required for onboarding.")
+                    raise StateError("At least one enabled account is required for onboarding.")
                 if tuple(sorted(item.account_id for item in items)) != enabled_account_ids:
                     raise StateError(
-                        "Initial Work Items must exactly match the enabled Accounts."
+                        "Initial work items must exactly match the enabled accounts."
                     )
 
                 existing = connection.execute(
@@ -666,7 +610,7 @@ class SQLiteState:
             or item.started_at is not None
             or item.finished_at is not None
         ):
-            raise ValueError("New Work Items must begin pending and unlinked to a Run.")
+            raise ValueError("New work items must begin pending and unlinked to a run.")
 
     @staticmethod
     def _work_values(item: WorkItem) -> tuple[object, ...]:
@@ -882,7 +826,7 @@ class SQLiteState:
                    WHERE work_id = ? AND status = 'pending'""",
                 (
                     timestamp,
-                    "Cancelled because a newer immediate Run succeeded.",
+                    "Cancelled because a newer immediate run succeeded.",
                     row["work_id"],
                 ),
             )
@@ -901,7 +845,7 @@ class SQLiteState:
             )
             connection.commit()
             if cursor.rowcount != 1:
-                raise StateError("Only pending Work Items may be rescheduled.")
+                raise StateError("Only pending work items may be rescheduled.")
             row = connection.execute(
                 "SELECT * FROM work_items WHERE work_id = ?", (work_id,)
             ).fetchone()
@@ -920,7 +864,7 @@ class SQLiteState:
                         (assignment.run.run_id, started_at, assignment.work_id),
                     )
                     if cursor.rowcount != 1:
-                        raise StateError("Work Item was no longer pending.")
+                        raise StateError("Work item was no longer pending.")
                 connection.commit()
             except BaseException:
                 connection.rollback()
@@ -943,7 +887,7 @@ class SQLiteState:
                     (message, result.record.finished_at, work_id, result.run_id),
                 )
                 if cursor.rowcount != 1:
-                    raise StateError("Running Work Item could not be completed.")
+                    raise StateError("Running work item could not be completed.")
                 if retry_item is not None:
                     self._validate_new_work_item(retry_item)
                     connection.execute(
@@ -985,7 +929,7 @@ class SQLiteState:
                     ),
                 )
                 if cursor.rowcount != 1:
-                    raise StateError("Pending Work Item could not be completed as busy.")
+                    raise StateError("Pending work item could not be completed as busy.")
                 connection.commit()
             except BaseException:
                 connection.rollback()
@@ -1068,7 +1012,8 @@ class SQLiteState:
     def _finish_run(connection: sqlite3.Connection, result: AccountRunResult) -> None:
         cursor = connection.execute(
             """UPDATE runs SET status = 'terminal', outcome = ?, failure_reason = ?,
-                   error_message = ?, started_at = ?, finished_at = ?, result_json = ?
+                   error_message = ?, started_at = ?, finished_at = ?, result_json = ?,
+                   estimated_cash_remaining = ?
                WHERE run_id = ? AND status = 'running'""",
             (
                 result.outcome.value,
@@ -1077,11 +1022,12 @@ class SQLiteState:
                 result.record.started_at,
                 result.record.finished_at,
                 result.model_dump_json(),
+                result.estimated_cash_remaining,
                 result.run_id,
             ),
         )
         if cursor.rowcount != 1:
-            raise StateError("Running Run could not be finished.")
+            raise StateError("The running run could not be finished.")
 
     @staticmethod
     def _insert_terminal_run(
@@ -1091,8 +1037,9 @@ class SQLiteState:
             """INSERT INTO runs
                (run_id, batch_id, account_id, strategy_name, replacement_set,
                 trading_mode, run_mode, source, status, outcome, failure_reason,
-                error_message, requested_at, started_at, finished_at, result_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'terminal', ?, ?, ?, ?, ?, ?, ?)""",
+                error_message, requested_at, started_at, finished_at, result_json,
+                estimated_cash_remaining)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'terminal', ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 start.run_id,
                 start.batch_id,
@@ -1109,6 +1056,7 @@ class SQLiteState:
                 result.record.started_at,
                 result.record.finished_at,
                 result.model_dump_json(),
+                result.estimated_cash_remaining,
             ),
         )
 
@@ -1191,6 +1139,7 @@ class SQLiteState:
             requested_at=row["requested_at"],
             started_at=row["started_at"],
             finished_at=row["finished_at"],
+            estimated_cash_remaining=row["estimated_cash_remaining"],
             result=result,
         )
 

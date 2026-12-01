@@ -23,6 +23,12 @@
 </section>
 
 {% if run.result %}
+{% if run.run_mode == 'live' and run.outcome == 'SUCCEEDED' %}
+  {% call ui.alert('success', 'Rebalance accepted') %}<p>Required sells filled and your broker accepted all required buys.</p>{% endcall %}
+{% elif run.run_mode == 'live' and run.result.buy_orders|rejectattr('acknowledgement', 'equalto', 'accepted')|list %}
+  {% call ui.alert('error', 'Rebalance incomplete') %}<p>Your broker did not accept all orders and currently the account may not be in the desired state.</p>{% endcall %}
+{% endif %}
+
 <section class="order-grid section" aria-label="Order plan">
   <article class="panel">
     <div class="panel__header"><div><h2>Planned sells</h2><p>{% if run.run_mode == 'preview' %}Market sells that would be submitted before buys.{% else %}Market sells planned before buys.{% endif %}</p></div>{{ ui.label_badge(run.result.planned_sells|length ~ ' orders') }}</div>
@@ -35,12 +41,26 @@
 </section>
 
 <section class="panel section" aria-labelledby="executed-title">
-  <div class="panel__header"><div><h2 id="executed-title">Executed orders</h2><p>Final status read from stored broker order handles.</p></div></div>
+  <div class="panel__header"><div><h2 id="executed-title">Sell executions</h2><p>Final sell status read from stored broker order handles.</p></div></div>
   <div class="panel__body"><ul class="order-list">{% for order in run.result.executed %}<li><span class="order-list__symbol">{{ order.symbol }}</span><span class="order-list__meta">{{ order.side|upper }} {{ order.filled_quantity }} filled{% if order.average_fill_price is not none %} · avg {{ order.average_fill_price }}{% endif %} · {{ order.status }}</span></li>{% else %}<li><span class="muted">None</span></li>{% endfor %}</ul></div>
 </section>
 
+{% if run.run_mode == 'live' %}
+<section class="panel section" aria-labelledby="buy-results-title">
+  <div class="panel__header"><div><h2 id="buy-results-title">Buy submissions</h2><p>Broker acknowledgement retained when the run finished.</p></div></div>
+  <div class="panel__body"><ul class="order-list">{% for order in run.result.buy_orders %}<li><span class="order-list__symbol">{{ order.symbol }}</span><span class="order-list__meta">{{ order.side }} {{ order.requested_quantity|int }} requested · {{ order.order_type }} @ {{ order.limit_price }} · {{ order.acknowledgement|replace('_', ' ') }}{% if order.broker_status %} · broker status {{ order.broker_status }}{% endif %}{% if order.broker_error_code is not none %} · broker error {{ order.broker_error_code }}{% endif %}{% if order.broker_error_message %}: {{ order.broker_error_message }}{% endif %}</span></li>{% else %}<li><span class="muted">None</span></li>{% endfor %}</ul></div>
+</section>
+{% endif %}
+
+{% if run.run_mode == 'live' and run.outcome == 'SUCCEEDED' and run.result.estimated_cash_remaining is not none %}
+<section class="panel section" aria-labelledby="estimated-cash-title">
+  <div class="panel__header"><div><h2 id="estimated-cash-title">Estimated remaining cash</h2><p>Estimated cash after all buys fill at their limit prices</p></div></div>
+  <div class="panel__body"><p>{{ run.result.estimated_cash_remaining }}</p></div>
+</section>
+{% endif %}
+
 <section class="panel section" aria-labelledby="notes-title">
-  <div class="panel__header"><div><h2 id="notes-title">Notes</h2><p>Calculation and execution context retained with this Run.</p></div></div>
+  <div class="panel__header"><div><h2 id="notes-title">Notes</h2><p>Calculation and execution context retained with this run.</p></div></div>
   <div class="panel__body"><ul>{% for note in run.result.notes %}<li>{{ note.text }}</li>{% else %}<li class="muted">None</li>{% endfor %}</ul></div>
 </section>
 {% endif %}

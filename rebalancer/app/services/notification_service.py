@@ -15,13 +15,21 @@ from typing import Optional
 import aiohttp
 
 from ..presentation import format_eastern_time
-from ..results import AccountRunResult, FailureReason, RunSource
+from ..results import (
+    AccountRunResult,
+    BuyAcknowledgement,
+    BuyOrderResult,
+    FailureReason,
+    RunSource,
+)
 from ..state.models import RetryDecision, RetryDisposition, WorkSource
 
 logger = logging.getLogger(__name__)
 
 _NTFY_URL = "https://ntfy.sh"
 _MAX_BODY_BYTES = 3500
+_RETRY_SCHEDULED = "An automatic retry was scheduled."
+_NO_AUTOMATIC_RETRY = "This rebalance attempt will not be automatically retried."
 _SOURCE_LABELS = {
     RunSource.SIGNAL: "Signal",
     RunSource.DASHBOARD: "Dashboard",
@@ -122,12 +130,57 @@ def _header(result: AccountRunResult) -> list[str]:
     ]
 
 
-def _note_lines(result: AccountRunResult) -> list[str]:
+def _note_lines(
+    result: AccountRunResult, *, exclude: set[str] | None = None
+) -> list[str]:
+    excluded = exclude or set()
     lines = []
     for note in result.notes:
         text = note.text.strip()
-        if text:
+        if text and text not in excluded and not _omit_notification_note(text):
             lines.append(text)
+    return lines
+
+
+def _omit_notification_note(text: str) -> bool:
+    lowered = text.lower()
+    return lowered.startswith("broker error") or lowered.startswith(
+        "not enough cash for all buys:"
+    ) or (
+        "would buy less than one share" in lowered
+    )
+
+
+def _incomplete_buy_submission(result: AccountRunResult) -> bool:
+    return any(
+        order.acknowledgement != BuyAcknowledgement.ACCEPTED
+        for order in result.buy_orders
+    )
+
+
+def _buy_order_line(order: BuyOrderResult) -> str:
+    return (
+        f"BUY {int(order.requested_quantity)} {order.symbol} "
+        f"≤ ${order.limit_price:,.2f}"
+    )
+
+
+def _buy_submission_lines(result: AccountRunResult) -> list[str]:
+    accepted = [
+        _buy_order_line(order)
+        for order in result.buy_orders
+        if order.acknowledgement == BuyAcknowledgement.ACCEPTED
+    ]
+    uncertain = [
+        f"{_buy_order_line(order)} ({order.acknowledgement.value.replace('_', ' ')})"
+        for order in result.buy_orders
+        if order.acknowledgement != BuyAcknowledgement.ACCEPTED
+    ]
+    lines = []
+    if accepted:
+        lines.append("Accepted buys: " + ", ".join(accepted))
+    if uncertain:
+        lines.append("Uncertain buys: " + ", ".join(uncertain))
     return lines
 
 
@@ -135,26 +188,22 @@ def _what_happened(result: AccountRunResult) -> str:
     """PRD §11.3 'what happened' line (RUN-1)."""
     filled = [e for e in result.executed if e.filled_quantity and e.filled_quantity > 0]
     if not filled:
-        return "Nothing was traded."
+        return "No sells filled."
     parts = []
     for e in filled:
-        verb = "SOLD" if e.side == "SELL" else "BOUGHT"
         if abs(float(e.filled_quantity) - float(e.quantity)) < 1e-9:
             avg = e.average_fill_price
             avg_str = f" @ ${avg:,.2f}" if avg is not None else ""
-            parts.append(f"{verb} {int(e.filled_quantity)} {e.symbol}{avg_str}")
+            parts.append(f"SOLD {int(e.filled_quantity)} {e.symbol}{avg_str}")
         else:
-            parts.append(f"{verb} {int(e.filled_quantity)} of {int(e.quantity)} {e.symbol}")
-    body = "Already done: " + ", ".join(parts)
-    if result.planned_buys:
-        body += "; BUY orders did not complete."
-    return body
+            parts.append(
+                f"SOLD {int(e.filled_quantity)} of {int(e.quantity)} {e.symbol}"
+            )
+    return "Already done: " + ", ".join(parts)
 
 
 def _count(result: AccountRunResult) -> tuple[int, int]:
-    sells = sum(1 for e in result.executed if e.side == "SELL")
-    buys = sum(1 for e in result.executed if e.side == "BUY")
-    return sells, buys
+    return len(result.executed), len(result.buy_orders)
 
 
 def _order_line(symbol: str, side: str, quantity: float, limit: Optional[float]) -> str:
@@ -169,36 +218,65 @@ def _content(result: AccountRunResult, context: NotificationContext) -> list[str
     kind = context.kind
 
     if result.failure_reason == FailureReason.STRATEGY_BUSY:
-        return ["The Strategy was already running; this request did not reach the broker."]
+        lines = ["The strategy was already running; this request did not reach the broker."]
+        if kind == NotificationKind.FAILED_WILL_RETRY:
+            lines.extend([_RETRY_SCHEDULED, _retry_timing(context, queued=False)])
+        elif kind in (NotificationKind.FAILED_FINAL, NotificationKind.SKIPPED_FINAL):
+            lines.append(_NO_AUTOMATIC_RETRY)
+        return lines + _note_lines(result, exclude=set(lines))
 
     if kind == NotificationKind.SUCCESS:
         sells, buys = _count(result)
-        return [
+        lines = [
             f"Orders: {sells} sells, {buys} buys",
+            "Required sells filled and your broker accepted all required buys.",
             f"Portfolio value ≈ {_money(result.value_end)}",
-            f"Cash ≈ {_money(result.cash_end)}",
-        ] + _note_lines(result)
+            f"Estimated remaining cash ≈ {_money(result.estimated_cash_remaining)}",
+        ]
+        return lines + _note_lines(result, exclude=set(lines))
 
     if kind == NotificationKind.FAILED_WILL_RETRY:
-        return [
+        lines = [
             f"Error: {result.error_message or 'unknown error'}",
             _what_happened(result),
+        ]
+        if _incomplete_buy_submission(result):
+            lines.append(
+                "Your broker did not accept all orders and currently the account may not be in the desired state."
+            )
+            lines.extend(_buy_submission_lines(result))
+        lines += [
+            _RETRY_SCHEDULED,
             _retry_timing(context, queued=False),
-        ] + _note_lines(result)
+        ]
+        return lines + _note_lines(result, exclude=set(lines))
 
     if kind == NotificationKind.QUEUED_MARKET_CLOSED:
-        return ["No orders were placed.", _retry_timing(context, queued=True)]
+        return [
+            "No orders were placed.",
+            _RETRY_SCHEDULED,
+            _retry_timing(context, queued=True),
+        ]
 
     if kind == NotificationKind.FAILED_FINAL:
-        return [
+        lines = [
             f"Error: {result.error_message or 'unknown error'}",
             _what_happened(result),
-            "This account will not be retried automatically. Fix the issue, then request "
-            "another rebalance from the dashboard.",
-        ] + _note_lines(result)
+        ]
+        if _incomplete_buy_submission(result):
+            lines.append(
+                "Your broker did not accept all orders and currently the account may not be in the desired state."
+            )
+            lines.extend(_buy_submission_lines(result))
+        lines.append(_NO_AUTOMATIC_RETRY)
+        return lines + _note_lines(result, exclude=set(lines))
 
     if kind == NotificationKind.SKIPPED_FINAL:
-        return ["The Strategy was already running; this request did not reach the broker."]
+        lines = [
+            "The strategy was already running; this request did not reach the broker.",
+            _NO_AUTOMATIC_RETRY,
+        ]
+        return lines + _note_lines(result, exclude=set(lines))
 
     if kind == NotificationKind.PREVIEW:
         all_orders = list(result.planned_sells) + list(result.planned_buys)
@@ -210,10 +288,11 @@ def _content(result: AccountRunResult, context: NotificationContext) -> list[str
                 break
             order_lines.append(_order_line(o.symbol, o.side, o.quantity, o.limit_price))
             shown += 1
-        return [f"Planned: {len(result.planned_sells)} sells, {len(result.planned_buys)} buys"] \
+        lines = [f"Planned: {len(result.planned_sells)} sells, {len(result.planned_buys)} buys"] \
             + order_lines + [
             f"Portfolio value ≈ {_money(result.value_end)}",
-        ] + _note_lines(result)
+        ]
+        return lines + _note_lines(result, exclude=set(lines))
 
     if kind == NotificationKind.PREVIEW_FAILED:
         return [f"Error: {result.error_message or 'unknown error'}"]

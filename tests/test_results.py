@@ -2,6 +2,8 @@
 
 from app.results import (
     AccountRunResult,
+    BuyAcknowledgement,
+    BuyOrderResult,
     ExecutedOrder,
     FailureReason,
     NoteOut,
@@ -26,6 +28,18 @@ def test_complete_run_result_round_trips_losslessly():
         filled_quantity=2,
         average_fill_price=10.0,
         status="FILLED",
+        broker_status="Filled",
+        broker_error_code=201,
+        broker_error_message="synthetic sell error",
+    )
+    buy_result = BuyOrderResult(
+        symbol="BBB",
+        requested_quantity=3,
+        limit_price=12.34,
+        acknowledgement=BuyAcknowledgement.REJECTED,
+        broker_status="Inactive",
+        broker_error_code=201,
+        broker_error_message="synthetic buy error",
     )
     note = NoteOut(level="warning", text="synthetic note")
     record = RunRecord(
@@ -69,6 +83,8 @@ def test_complete_run_result_round_trips_losslessly():
         planned_buys=[buy],
         trimmed=["CCC"],
         executed=[executed],
+        buy_orders=[buy_result],
+        estimated_cash_remaining=82.98,
         notes=[note],
     )
     result = AccountRunResult(
@@ -81,11 +97,12 @@ def test_complete_run_result_round_trips_losslessly():
         failure_reason=FailureReason.ORDERS_FAILED,
         error_message="synthetic failure",
         executed=[executed],
+        buy_orders=[buy_result],
         planned_sells=[sell],
         planned_buys=[buy],
         notes=[note],
         value_end=999.0,
-        cash_end=90.0,
+        estimated_cash_remaining=82.98,
         record=record,
     )
 

@@ -11,6 +11,8 @@ sys.path.insert(0, str(_ / "rebalancer"))
 
 from app.results import (  # noqa: E402
     AccountRunResult,
+    BuyAcknowledgement,
+    BuyOrderResult,
     ExecutedOrder,
     FailureReason,
     NoteOut,
@@ -67,7 +69,14 @@ class RenderTests(unittest.TestCase):
             executed=[ExecutedOrder(symbol="XLE", side="SELL", quantity=100,
                                     filled_quantity=100, average_fill_price=84.95,
                                     status="FILLED")],
-            value_end=104031.45, cash_end=335.0,
+            buy_orders=[BuyOrderResult(
+                symbol="TLT",
+                requested_quantity=12,
+                limit_price=92.11,
+                acknowledgement=BuyAcknowledgement.ACCEPTED,
+                broker_status="Submitted",
+            )],
+            value_end=104031.45, estimated_cash_remaining=335.0,
             notes=[NoteOut(level="info", text="Priced XLE from last trade (no live quote).")],
         )
         msg = render(result, NotificationContext(kind=NotificationKind.SUCCESS))
@@ -79,9 +88,12 @@ class RenderTests(unittest.TestCase):
             "Time: 2026-11-20 15:52 EST (America/New_York)", msg.body
         )
         self.assertNotIn(result.run_id, msg.body)
-        self.assertIn("Orders: 1 sells, 0 buys", msg.body)
+        self.assertIn("Orders: 1 sells, 1 buys", msg.body)
+        self.assertIn(
+            "Required sells filled and your broker accepted all required buys.", msg.body
+        )
         self.assertIn("Portfolio value ≈ $104,031.45", msg.body)
-        self.assertIn("Cash ≈ $335.00", msg.body)
+        self.assertIn("Estimated remaining cash ≈ $335.00", msg.body)
         self.assertIn("Priced XLE from last trade (no live quote).", msg.body)
 
     def test_each_kind_title_and_key_line(self):
@@ -97,7 +109,11 @@ class RenderTests(unittest.TestCase):
                 "🕒 Market closed: rebalance queued",
                 "Next-open retry will run:",
             ),
-            (NotificationKind.FAILED_FINAL, "❌ Rebalance failed: not retried", "not be retried automatically"),
+            (
+                NotificationKind.FAILED_FINAL,
+                "❌ Rebalance failed: not retried",
+                "This rebalance attempt will not be automatically retried.",
+            ),
             (NotificationKind.SKIPPED_FINAL, "⏭️ Rebalance request skipped", "already running"),
             (NotificationKind.PREVIEW, "🔎 Rebalance preview", "Portfolio value ≈"),
             (NotificationKind.PREVIEW_FAILED, "❌ Rebalance preview failed", "Error:"),
@@ -106,7 +122,7 @@ class RenderTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 kw = {"outcome": RunOutcome.FAILED, "error_message": "boom"}
                 if kind == NotificationKind.SUCCESS:
-                    kw = {"value_end": 1.0, "cash_end": 2.0}
+                    kw = {"value_end": 1.0, "estimated_cash_remaining": 2.0}
                 if kind == NotificationKind.PREVIEW:
                     kw = {"planned_sells": [PlannedOrderOut(symbol="XLE", side="SELL",
                                                             quantity=55, limit_price=None)],
@@ -181,7 +197,7 @@ class RenderTests(unittest.TestCase):
     def test_what_happened_lines(self):
         none = base_result(outcome=RunOutcome.FAILED, error_message="e")
         body = render(none, NotificationContext(kind=NotificationKind.FAILED_FINAL)).body
-        self.assertIn("Nothing was traded.", body)
+        self.assertIn("No sells filled.", body)
 
         partial = base_result(
             outcome=RunOutcome.FAILED, error_message="e",
@@ -191,10 +207,24 @@ class RenderTests(unittest.TestCase):
             planned_sells=[PlannedOrderOut(symbol="XLE", side="SELL", quantity=40, limit_price=None)],
             planned_buys=[PlannedOrderOut(symbol="GLD", side="BUY", quantity=12,
                                           limit_price=250.0)],
+            buy_orders=[
+                BuyOrderResult(
+                    symbol="GLD",
+                    requested_quantity=12,
+                    limit_price=250.0,
+                    acknowledgement=BuyAcknowledgement.NOT_ACKNOWLEDGED,
+                    broker_status="PendingSubmit",
+                )
+            ],
         )
         body = render(partial, _retry_context(NotificationKind.FAILED_WILL_RETRY)).body
         self.assertIn("SOLD 30 of 40 XLE", body)
-        self.assertIn("BUY orders did not complete.", body)
+        self.assertIn(
+            "Your broker did not accept all orders and currently the account may not be in the desired state.",
+            body,
+        )
+        self.assertIn("Uncertain buys: BUY 12 GLD ≤ $250.00 (not acknowledged)", body)
+        self.assertNotIn("filled", body.split("Uncertain buys:", 1)[1])
 
     def test_retry_message_describes_durable_created_or_reused_work(self):
         failed = base_result(outcome=RunOutcome.FAILED, error_message="e")
@@ -203,6 +233,7 @@ class RenderTests(unittest.TestCase):
             _retry_context(NotificationKind.FAILED_WILL_RETRY),
         ).body
         self.assertIn("2026-11-21 09:35 EST (America/New_York)", created)
+        self.assertIn("An automatic retry was scheduled.", created)
         self.assertIn("Next-open retry", created)
         self.assertIn("next market open", created)
 
@@ -229,6 +260,55 @@ class RenderTests(unittest.TestCase):
         self.assertIn("2026-11-20 15:50 EST (America/New_York)", reused_immediate)
         self.assertNotIn("next market open", reused_immediate.lower())
 
+        final = render(
+            failed.model_copy(update={"source": "dashboard"}),
+            NotificationContext(kind=NotificationKind.FAILED_FINAL),
+        ).body
+        self.assertIn(
+            "This rebalance attempt will not be automatically retried.", final
+        )
+
+    def test_retry_sentences_are_not_duplicated_from_run_notes(self):
+        retry_sentence = "An automatic retry was scheduled."
+        will_retry = base_result(
+            outcome=RunOutcome.FAILED,
+            error_message="e",
+            notes=[NoteOut(level="info", text=retry_sentence)],
+        )
+        retry_body = render(
+            will_retry,
+            _retry_context(NotificationKind.FAILED_WILL_RETRY),
+        ).body
+        self.assertEqual(retry_body.count(retry_sentence), 1)
+
+        no_retry_sentence = "This rebalance attempt will not be automatically retried."
+        final = will_retry.model_copy(update={
+            "source": "dashboard",
+            "notes": [NoteOut(level="info", text=no_retry_sentence)],
+        })
+        final_body = render(
+            final, NotificationContext(kind=NotificationKind.FAILED_FINAL)
+        ).body
+        self.assertEqual(final_body.count(no_retry_sentence), 1)
+
+    def test_ntfy_omits_optimizer_cash_and_broker_error_notes(self):
+        result = base_result(
+            notes=[
+                NoteOut(level="warning", text="Not enough cash for all buys: M reduced by 1 share."),
+                NoteOut(
+                    level="info",
+                    text="A: target $40.00 would buy less than one share at $100.00; not bought.",
+                ),
+                NoteOut(level="warning", text="Broker error 201: Order rejected."),
+            ]
+        )
+
+        body = render(result, NotificationContext(kind=NotificationKind.SUCCESS)).body
+
+        self.assertNotIn("Not enough cash", body)
+        self.assertNotIn("less than one share", body)
+        self.assertNotIn("Broker error 201: Order rejected.", body)
+
     def test_source_labels_and_strategy_busy_message(self):
         for source, label in [
             ("signal", "Signal"),
@@ -253,8 +333,11 @@ class RenderTests(unittest.TestCase):
             busy, NotificationContext(kind=NotificationKind.FAILED_FINAL)
         ).body
         self.assertIn(
-            "The Strategy was already running; this request did not reach the broker.",
+            "The strategy was already running; this request did not reach the broker.",
             body,
+        )
+        self.assertIn(
+            "This rebalance attempt will not be automatically retried.", body
         )
 
 

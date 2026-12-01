@@ -61,13 +61,35 @@ class FailureReason(StrEnum):
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
+class BuyAcknowledgement(StrEnum):
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    NOT_ACKNOWLEDGED = "not_acknowledged"
+    NOT_PLACED = "not_placed"
+
+
 class ExecutedOrder(_ValueModel):
     symbol: str
-    side: Literal["BUY", "SELL"]
+    side: Literal["SELL"]
     quantity: float
     filled_quantity: float
     average_fill_price: Optional[float] = None
     status: str
+    broker_status: Optional[str] = None
+    broker_error_code: Optional[int] = None
+    broker_error_message: Optional[str] = None
+
+
+class BuyOrderResult(_ValueModel):
+    symbol: str
+    side: Literal["BUY"] = "BUY"
+    requested_quantity: float
+    order_type: Literal["LIMIT"] = "LIMIT"
+    limit_price: float
+    acknowledgement: BuyAcknowledgement
+    broker_status: Optional[str] = None
+    broker_error_code: Optional[int] = None
+    broker_error_message: Optional[str] = None
 
 
 class PlannedOrderOut(_ValueModel):
@@ -132,6 +154,8 @@ class RunRecord(_ValueModel):
     planned_buys: list[PlannedOrderOut] = Field(default_factory=list)
     trimmed: list[str] = Field(default_factory=list)
     executed: list[ExecutedOrder] = Field(default_factory=list)
+    buy_orders: list[BuyOrderResult] = Field(default_factory=list)
+    estimated_cash_remaining: Optional[float] = None
     notes: list[NoteOut] = Field(default_factory=list)
 
 
@@ -145,9 +169,10 @@ class AccountRunResult(_ValueModel):
     failure_reason: Optional[FailureReason] = None
     error_message: Optional[str] = None
     executed: list[ExecutedOrder] = Field(default_factory=list)
+    buy_orders: list[BuyOrderResult] = Field(default_factory=list)
     planned_sells: list[PlannedOrderOut] = Field(default_factory=list)
     planned_buys: list[PlannedOrderOut] = Field(default_factory=list)
     notes: list[NoteOut] = Field(default_factory=list)
     value_end: Optional[float] = None
-    cash_end: Optional[float] = None
+    estimated_cash_remaining: Optional[float] = None
     record: RunRecord

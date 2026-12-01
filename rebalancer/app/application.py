@@ -292,7 +292,7 @@ class RebalancerApplication:
         self._require_mutations()
         enabled = self.accounts.registry.accounts
         if not enabled:
-            raise ValueError("At least one enabled Account is required to finish onboarding.")
+            raise ValueError("At least one enabled account is required to finish onboarding.")
         fingerprint = self.state.current_onboarding_configuration_fingerprint(
             self.settings.trading_mode
         )
@@ -312,7 +312,7 @@ class RebalancerApplication:
                 missing.append(account.account_id)
         if missing:
             raise ValueError(
-                "Every enabled Account needs a successful Preview after its latest configuration save."
+                "Every enabled account needs a successful preview after its latest configuration save."
             )
         return self.work.finish_onboarding(
             [account.account_id for account in enabled],

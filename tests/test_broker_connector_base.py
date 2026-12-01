@@ -125,6 +125,9 @@ class _Concrete(BrokerConnection):
     async def account_state(self):
         raise NotImplementedError
 
+    async def refresh_account_state(self):
+        raise NotImplementedError
+
     async def quotes(self, symbols):
         raise NotImplementedError
 

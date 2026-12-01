@@ -128,7 +128,7 @@ class WorkManager:
             raise StateError("New dashboard mutations are disabled during shutdown.")
         account_ids = sorted(set(account_ids))
         if not account_ids:
-            raise ValueError("At least one Account is required for a bulk submission.")
+            raise ValueError("At least one account is required for a bulk submission.")
         submission_id = str(uuid4())
         items = [
             self._new_item(
@@ -143,10 +143,10 @@ class WorkManager:
         creations = self.state.create_work_items(items)
         persisted_submission_ids = {creation.item.submission_id for creation in creations}
         if len(persisted_submission_ids) != 1:
-            raise StateError("Bulk Work Items did not resolve to one durable submission.")
+            raise StateError("Bulk work items did not resolve to one durable submission.")
         receipt = self.state.get_work_submission(persisted_submission_ids.pop())
         if receipt is None:
-            raise StateError("The Work submission receipt could not be read.")
+            raise StateError("The work submission receipt could not be read.")
         self._recalculate()
         return receipt
 
@@ -228,9 +228,9 @@ class WorkManager:
 
         account = self.registry.get(account_id)
         if account is None:
-            raise UnknownAccountError("The Account does not exist.")
+            raise UnknownAccountError("The account does not exist.")
         if not account.enabled or account.type != self.settings.trading_mode:
-            raise ValueError("The Account is disabled, unavailable, or belongs to another mode.")
+            raise ValueError("The account is disabled, unavailable, or belongs to another mode.")
         now = self.clock.now()
         selected_source = source
         execute_at = now
@@ -270,13 +270,13 @@ class WorkManager:
         if result.source in (RunSource.DASHBOARD, RunSource.INITIAL):
             self._note_no_retry(
                 result,
-                "No automatic retry was created because manual runs are final.",
+                "This rebalance attempt will not be automatically retried.",
             )
             return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         if result.source != RunSource.SIGNAL:
             self._note_no_retry(
                 result,
-                "No automatic retry was created because scheduled and next-open retry runs are final.",
+                "This rebalance attempt will not be automatically retried.",
             )
             return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         existing = self.state.find_pending_rebalance_for_retry(
@@ -284,40 +284,30 @@ class WorkManager:
             exclude_work_id=exclude_work_id,
         )
         if existing is not None:
-            self._note_existing_retry(result, existing)
+            self._note_retry_scheduled(result)
             return RetryDecision(
                 disposition=RetryDisposition.REUSED,
                 item=existing,
             )
-        account = self.registry.get(result.account_id)
-        if account is None:
-            self._note_no_retry(
-                result,
-                "No automatic retry was created because the Account is unavailable or disabled.",
-            )
-            return RetryDecision(disposition=RetryDisposition.NOT_CREATED)
         token = f"retry:{result.run_id}:{result.account_id}"
-        item = self._new_item(
-            result.account_id,
-            WorkAction.REBALANCE,
-            token,
+        now = self.clock.now()
+        item = WorkItem(
+            work_id=str(uuid4()),
             submission_id=str(uuid4()),
+            account_id=result.account_id,
+            action=WorkAction.REBALANCE,
             source=WorkSource.RETRY,
-            require_accepting=False,
+            status=WorkStatus.PENDING,
+            execute_at=utc_now_text(self.clock.next_scheduled_run(now)),
+            request_token_hash=self._hash_token(token),
+            created_at=utc_now_text(now),
         )
-        self._note_created_retry(result, item)
+        self._note_retry_scheduled(result)
         return RetryDecision(disposition=RetryDisposition.CREATED, item=item)
 
     @staticmethod
-    def _note_existing_retry(result: AccountRunResult, existing: WorkItem) -> None:
-        text = f"The existing scheduled rebalance {existing.work_id} satisfies the retry."
-        if not any(note.text == text for note in result.notes):
-            result.notes.append(NoteOut(level="info", text=text))
-            result.record.notes = result.notes
-
-    @staticmethod
-    def _note_created_retry(result: AccountRunResult, item: WorkItem) -> None:
-        text = f"Automatic retry {item.work_id} was scheduled for {item.execute_at}."
+    def _note_retry_scheduled(result: AccountRunResult) -> None:
+        text = "An automatic retry was scheduled."
         if not any(note.text == text for note in result.notes):
             result.notes.append(NoteOut(level="info", text=text))
             result.record.notes = result.notes
@@ -366,7 +356,7 @@ class WorkManager:
             if account is None or not account.enabled or account.type != self.settings.trading_mode:
                 self.state.cancel_work_item(
                     item.work_id,
-                    "Cancelled because the Account is deleted, disabled, invalid, or in another mode.",
+                    "Cancelled because the account is deleted, disabled, invalid, or in another mode.",
                     now,
                 )
                 continue
@@ -418,7 +408,7 @@ class WorkManager:
                     start,
                     RunOutcome.FAILED,
                     reason=FailureReason.STRATEGY_BUSY,
-                    error="The Strategy was already running; this request did not reach the broker.",
+                    error="The strategy was already running; this request did not reach the broker.",
                 )
                 retry = self.prepare_retry_decision(result, exclude_work_id=item.work_id)
                 self.state.complete_busy_work(item.work_id, start, result, result.error_message or "")
@@ -471,7 +461,7 @@ class WorkManager:
                         start,
                         RunOutcome.FAILED,
                         reason=FailureReason.INTERNAL_ERROR,
-                        error="No result was returned for this Account.",
+                        error="No result was returned for this account.",
                     )
                     retry = self.prepare_retry_decision(
                         result, exclude_work_id=item.work_id

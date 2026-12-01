@@ -20,7 +20,11 @@ from app.allocations import StrategyCatalogEntry
 from app.application import RebalancerApplication
 from app.results import (
     AccountRunResult,
+    BuyAcknowledgement,
+    BuyOrderResult,
+    ExecutedOrder,
     FailureReason,
+    NoteOut,
     RunMode,
     RunOutcome,
     RunRecord,
@@ -857,6 +861,145 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("Market sells that would be submitted before buys.", detail.text)
         self.assertNotIn("Market sells submitted before buys.", detail.text)
 
+    def test_live_run_detail_describes_buy_acknowledgement_and_estimated_cash(self):
+        requested = utc_now_text(self.harness.clock.now())
+        success_start = RunStart(
+            run_id="live-success-presentation",
+            batch_id="live-success-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.LIVE,
+            source=RunSource.SIGNAL,
+            requested_at=requested,
+        )
+        sell = ExecutedOrder(
+            symbol="AAA",
+            side="SELL",
+            quantity=2,
+            filled_quantity=2,
+            average_fill_price=10.0,
+            status="FILLED",
+            broker_status="Filled",
+        )
+        accepted_buy = BuyOrderResult(
+            symbol="BBB",
+            requested_quantity=3,
+            limit_price=12.34,
+            acknowledgement=BuyAcknowledgement.ACCEPTED,
+            broker_status="Submitted",
+        )
+        success_record = RunRecord(
+            run_id=success_start.run_id,
+            account_id=ACCOUNT_ID,
+            strategy_name=self.harness.account.strategy_name,
+            mode=RunMode.LIVE,
+            source=RunSource.SIGNAL,
+            started_at=requested,
+            finished_at=requested,
+            outcome=RunOutcome.SUCCEEDED,
+            executed=[sell],
+            buy_orders=[accepted_buy],
+            estimated_cash_remaining=42.25,
+        )
+        self.harness.state.start_runs([success_start])
+        self.harness.state.finish_run(
+            AccountRunResult(
+                run_id=success_start.run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.LIVE,
+                source=RunSource.SIGNAL,
+                outcome=RunOutcome.SUCCEEDED,
+                executed=[sell],
+                buy_orders=[accepted_buy],
+                value_end=1000.0,
+                estimated_cash_remaining=42.25,
+                record=success_record,
+            )
+        )
+
+        failed_start = success_start.model_copy(
+            update={
+                "run_id": "live-failed-presentation",
+                "batch_id": "live-failed-batch",
+                "source": RunSource.DASHBOARD,
+            }
+        )
+        rejected_buy = BuyOrderResult(
+            symbol="CCC",
+            requested_quantity=4,
+            limit_price=25.50,
+            acknowledgement=BuyAcknowledgement.REJECTED,
+            broker_status="Inactive",
+            broker_error_code=201,
+            broker_error_message="Order rejected.",
+        )
+        failure_notes = [
+            NoteOut(level="warning", text="Broker error 201: Order rejected."),
+            NoteOut(
+                level="info",
+                text="This rebalance attempt will not be automatically retried.",
+            ),
+        ]
+        failed_record = RunRecord(
+            run_id=failed_start.run_id,
+            account_id=ACCOUNT_ID,
+            strategy_name=self.harness.account.strategy_name,
+            mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            started_at=requested,
+            finished_at=requested,
+            outcome=RunOutcome.FAILED,
+            failure_reason=FailureReason.ORDERS_FAILED,
+            error_message="One or more buy orders were not accepted.",
+            buy_orders=[rejected_buy],
+            notes=failure_notes,
+        )
+        self.harness.state.start_runs([failed_start])
+        self.harness.state.finish_run(
+            AccountRunResult(
+                run_id=failed_start.run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.LIVE,
+                source=RunSource.DASHBOARD,
+                outcome=RunOutcome.FAILED,
+                failure_reason=FailureReason.ORDERS_FAILED,
+                error_message="One or more buy orders were not accepted.",
+                buy_orders=[rejected_buy],
+                notes=failure_notes,
+                record=failed_record,
+            )
+        )
+
+        client, _ = self.harness.login()
+        success = client.get(f"/runs/{success_start.run_id}")
+        failed = client.get(f"/runs/{failed_start.run_id}")
+
+        self.assertIn(
+            "Required sells filled and your broker accepted all required buys.",
+            success.text,
+        )
+        self.assertIn("Buy submissions", success.text)
+        self.assertIn("BUY 3 requested", success.text)
+        self.assertIn("LIMIT @ 12.34", success.text)
+        self.assertIn("broker status Submitted", success.text)
+        self.assertNotIn("BUY 3 filled", success.text)
+        self.assertNotIn("avg 12.34", success.text)
+        self.assertIn("Estimated cash after all buys fill at their limit prices", success.text)
+        self.assertIn("42.25", success.text)
+
+        self.assertIn(
+            "Your broker did not accept all orders and currently the account may not be in the desired state.",
+            failed.text,
+        )
+        self.assertIn("broker error 201", failed.text)
+        self.assertIn("Broker error 201: Order rejected.", failed.text)
+        self.assertIn(
+            "This rebalance attempt will not be automatically retried.", failed.text
+        )
+        self.assertNotIn("Estimated cash after all buys fill", failed.text)
+
     def test_preview_and_rebalance_dispatch_sequentially_in_priority_order(self):
         self.harness.application.submit_work(
             ACCOUNT_ID,
@@ -909,7 +1052,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIsNotNone(stored)
         assert stored is not None
         self.assertEqual(stored.status, WorkStatus.CANCELLED)
-        self.assertIn("Account configuration changed", stored.message or "")
+        self.assertIn("account configuration changed", stored.message or "")
         self.assertEqual(self.harness.executor.execution_calls, [])
         self.assertEqual(self.harness.executor.place_calls, 0)
         self.assertEqual(self.harness.executor.cancel_calls, 0)
@@ -1005,7 +1148,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 409)
-        self.assertIn("Every enabled Account", response.text)
+        self.assertIn("Every enabled account", response.text)
         self.assertEqual(self.harness.state.list_work_items(limit=200), [])
 
     def test_two_account_preview_submission_shows_every_result_and_replays(self):
@@ -1176,7 +1319,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         archived = client.get(first.headers["location"])
 
         self.assertEqual(archived.status_code, 200)
-        self.assertIn("Current action and Run history has expired", archived.text)
+        self.assertIn("Current action and run history has expired", archived.text)
         self.assertIn(ACCOUNT_ID, archived.text)
         self.assertIn("History expired", archived.text)
 
@@ -1223,7 +1366,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             follow_redirects=False,
         )
         self.assertEqual(blocked.status_code, 409)
-        self.assertIn("successful Preview", blocked.text)
+        self.assertIn("successful preview", blocked.text)
 
         self.harness.clock.current = changed_at + timedelta(minutes=1)
         self.harness.record_successful_preview(changed, run_id="changed-preview")

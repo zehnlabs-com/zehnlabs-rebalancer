@@ -368,7 +368,10 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(retries, [])
         self.assertTrue(
-            any("manual" in note.text.lower() for note in stored.result.notes)
+            any(
+                note.text == "This rebalance attempt will not be automatically retried."
+                for note in stored.result.notes
+            )
         )
         self.assertEqual(self.executor.retry_dispositions[-1].value, "not_created")
 
@@ -398,6 +401,32 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
                     decision.item.execute_at,
                     utc_now_text(self.clock.next_scheduled_run(self.clock.now())),
                 )
+                self.assertIn(
+                    "An automatic retry was scheduled.",
+                    [note.text for note in result.notes],
+                )
+
+    def test_failed_signal_still_schedules_retry_if_account_was_removed(self):
+        start = self.executor.build_starts(
+            [ACCOUNT], RunMode.LIVE, RunSource.SIGNAL
+        )[0]
+        result = self.executor.static_result(
+            start,
+            RunOutcome.FAILED,
+            reason=FailureReason.ORDERS_FAILED,
+            error="Synthetic failure.",
+        )
+        self.manager.registry.replace_active([])
+
+        decision = self.manager.prepare_retry_decision(result)
+
+        self.assertEqual(decision.disposition, RetryDisposition.CREATED)
+        self.assertEqual(decision.item.account_id, ACCOUNT.account_id)
+        self.assertEqual(decision.item.source, WorkSource.RETRY)
+        self.assertEqual(
+            decision.item.execute_at,
+            utc_now_text(self.clock.next_scheduled_run(self.clock.now())),
+        )
 
     def test_failed_signal_reuses_one_pending_rebalance(self):
         start = self.executor.build_starts(
@@ -452,6 +481,10 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         decision.disposition,
                         RetryDisposition.NOT_CREATED,
+                    )
+                    self.assertIn(
+                        "This rebalance attempt will not be automatically retried.",
+                        [note.text for note in result.notes],
                     )
 
         self.assertEqual(
