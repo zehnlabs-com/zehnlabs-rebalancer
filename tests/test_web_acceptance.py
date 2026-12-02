@@ -1362,7 +1362,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         failed = client.get(f"/runs/{failed_start.run_id}")
 
         self.assertIn(
-            "Required sells filled and IBKR accepted every required buy.",
+            "Required sell orders filled and broker accepted all required buy orders.",
             success.text,
         )
         self.assertNotIn(">Broker activity<", success.text)

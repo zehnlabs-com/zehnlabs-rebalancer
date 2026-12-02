@@ -97,7 +97,7 @@ Add a Notifications card to Overview's existing Readiness section. It reports `D
 - The presentation module owns exhaustive mappings for every Run outcome, Run status, and `FailureReason`. Tests compare the complete enum to the mapping so a new failure reason cannot be added without presentation behavior.
 - The presentation module derives a verdict, plain-language summary, Account impact, required next action, timing facts, sell activity, buy activity, planned orders, retry information, notes, and relevant investigation details.
 - The presentation module must never convert unknown evidence into a claim that no orders were placed or the Account was unchanged.
-- Preview always reports that it placed and cancelled no orders. A live success reports that required sells filled and IBKR accepted every required buy; it does not claim that buys filled.
+- Preview always reports that it placed and cancelled no orders. A live success reports that Required sell orders filled and broker accepted all required buy orders; it does not claim that buys filled.
 - Running Runs report that execution is in progress. Interrupted Runs report that the process stopped before a durable result was recorded and that broker impact is unknown. Worker-crash and unknown internal-error cases likewise require IBKR inspection when broker activity cannot be ruled out.
 - Keep the Run page's information hierarchy: verdict; Account impact; required next action; Run facts; broker activity; planned orders; investigation details.
 - Separate planned orders from broker activity visually and semantically. Empty broker activity must be labelled according to evidence: none submitted, stage not reached, or evidence unavailable.

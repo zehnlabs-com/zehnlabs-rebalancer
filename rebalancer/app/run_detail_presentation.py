@@ -154,7 +154,7 @@ RUN_OUTCOME_PRESENTATION: Mapping[RunOutcome, PresentationCopy] = MappingProxyTy
     {
         RunOutcome.SUCCEEDED: PresentationCopy(
             verdict="Rebalance completed",
-            summary="Required sells filled and IBKR accepted every required buy.",
+            summary="Required sell orders filled and broker accepted all required buy orders.",
             tone="success",
         ),
         RunOutcome.FAILED: PresentationCopy(

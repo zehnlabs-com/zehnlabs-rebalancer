@@ -578,7 +578,7 @@ def test_live_success_is_concise_and_does_not_claim_buys_filled() -> None:
     )
 
     assert view.summary == (
-        "Required sells filled and IBKR accepted every required buy."
+        "Required sell orders filled and broker accepted all required buy orders."
     )
     assert "may still be working" in view.account_impact
     assert "filled" not in view.account_impact.lower()
