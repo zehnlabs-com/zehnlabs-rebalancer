@@ -10,6 +10,7 @@ from fastapi import APIRouter, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+from starlette.background import BackgroundTask
 
 from ..accounts import AccountConfig
 from ..application import RebalancerApplication
@@ -270,7 +271,12 @@ def build_router(
                 session,
                 status_code=401,
             )
-        response = RedirectResponse("/", status_code=303)
+        background = (
+            BackgroundTask(application.refresh_readiness)
+            if application.begin_readiness_refresh()
+            else None
+        )
+        response = RedirectResponse("/", status_code=303, background=background)
         auth.set_cookie(response, logged_in, request)
         return response
 
@@ -291,6 +297,17 @@ def build_router(
             return login_redirect()
         status = await application.status()
         return page(request, "status.html", {"status": status}, session)
+
+    @router.get("/readiness", response_class=HTMLResponse)
+    async def readiness(request: Request) -> Response:
+        if authenticated(request) is None:
+            return login_redirect()
+        status = await application.status()
+        return templates.TemplateResponse(
+            request=request,
+            name="readiness.html",
+            context={"status": status},
+        )
 
     @router.get("/onboarding", response_class=HTMLResponse)
     async def onboarding(request: Request) -> Response:

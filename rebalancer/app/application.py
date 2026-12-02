@@ -41,6 +41,27 @@ class NotificationState(StrEnum):
     CONFIGURED = "configured"
 
 
+class ReadinessDisplayState(StrEnum):
+    CHECKING = "checking"
+    READY = "ready"
+    UNVERIFIED = "unverified"
+    UNKNOWN = "unknown"
+
+
+def _display_readiness_state(state: ReadinessState) -> ReadinessDisplayState:
+    if state == ReadinessState.CHECKING:
+        return ReadinessDisplayState.CHECKING
+    if state == ReadinessState.READY:
+        return ReadinessDisplayState.READY
+    if state in (
+        ReadinessState.MISSING,
+        ReadinessState.REJECTED,
+        ReadinessState.UNVERIFIED,
+    ):
+        return ReadinessDisplayState.UNVERIFIED
+    return ReadinessDisplayState.UNKNOWN
+
+
 class NotificationReadiness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -55,13 +76,14 @@ class ReadinessStatus(BaseModel):
     gateway_configured: bool
     zehnlabs_configured: bool
     ably_ready: bool
-    gateway_state: ReadinessState
+    gateway_state: ReadinessDisplayState
     gateway_message: str
-    zehnlabs_state: ReadinessState
+    zehnlabs_state: ReadinessDisplayState
     zehnlabs_message: str
-    ably_state: ReadinessState
+    ably_state: ReadinessDisplayState
     ably_message: str
     notifications: NotificationReadiness
+    checking: bool
     degraded_error: Optional[str] = None
 
 
@@ -188,13 +210,17 @@ class RebalancerApplication:
                 gateway_configured=bool(self.settings.ib_host),
                 zehnlabs_configured=bool(self.settings.zehnlabs_api_key.strip()),
                 ably_ready=subscriber_status.ably_connected,
-                gateway_state=gateway.state,
+                gateway_state=_display_readiness_state(gateway.state),
                 gateway_message=gateway.message,
-                zehnlabs_state=zehnlabs.state,
+                zehnlabs_state=_display_readiness_state(zehnlabs.state),
                 zehnlabs_message=zehnlabs.message,
-                ably_state=ably.state,
+                ably_state=_display_readiness_state(ably.state),
                 ably_message=ably.message,
                 notifications=notifications,
+                checking=(
+                    gateway.state == ReadinessState.CHECKING
+                    or zehnlabs.state == ReadinessState.CHECKING
+                ),
                 degraded_error=self.accounts.degraded_error or subscriber_error,
             ),
             critical_storage_error=self.executor.critical_storage_error,
@@ -205,6 +231,12 @@ class RebalancerApplication:
         result = await self.accounts.discover()
         self._discovered_account_ids = frozenset(result.accounts)
         return result
+
+    def begin_readiness_refresh(self) -> bool:
+        return self.accounts.begin_readiness_refresh()
+
+    async def refresh_readiness(self) -> None:
+        await self.accounts.refresh_readiness()
 
     def has_accounts_available_to_add(self) -> Optional[bool]:
         if self._discovered_account_ids is None:

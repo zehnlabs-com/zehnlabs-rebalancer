@@ -31,6 +31,15 @@ class FakeApplication:
         self.state = state
         self.settings = settings
 
+    async def discover(self):
+        return None
+
+    def begin_readiness_refresh(self):
+        return True
+
+    async def refresh_readiness(self):
+        return None
+
 
 class ManagementFakeApplication(FakeApplication):
     def __init__(self, state, settings):

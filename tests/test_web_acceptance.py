@@ -131,6 +131,14 @@ class FakeAccountManager:
         self.discovery_error: Exception | None = None
         self.save_error: Exception | None = None
         self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
+        self.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.UNVERIFIED,
+            message="Gateway connectivity and authentication have not been verified.",
+        )
+        self.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.UNVERIFIED,
+            message="Zehnlabs API-key access has not been verified.",
+        )
 
     async def subscriber_status(self):
         return SimpleNamespace(ably_connected=False)
@@ -146,6 +154,46 @@ class FakeAccountManager:
                 StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
             ),
             replacement_sets=(),
+        )
+
+    def begin_readiness_refresh(self) -> bool:
+        self.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.CHECKING,
+            message="Checking Gateway connectivity and authentication.",
+        )
+        self.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.CHECKING,
+            message="Checking Zehnlabs API-key access.",
+        )
+        return True
+
+    async def refresh_readiness(self) -> None:
+        self.discovery_calls += 1
+        if self.discovery_error is not None:
+            self.gateway_readiness = ExternalReadiness(
+                state=ReadinessState.UNAVAILABLE,
+                message="Gateway readiness could not be determined.",
+            )
+            self.zehnlabs_readiness = ExternalReadiness(
+                state=ReadinessState.UNAVAILABLE,
+                message="Zehnlabs readiness could not be determined.",
+            )
+            return
+        self.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+        )
+        self.zehnlabs_readiness = ExternalReadiness(
+            state=(
+                ReadinessState.READY
+                if self.settings.zehnlabs_api_key.strip()
+                else ReadinessState.MISSING
+            ),
+            message=(
+                "Zehnlabs API-key access is verified."
+                if self.settings.zehnlabs_api_key.strip()
+                else "Zehnlabs API key is missing."
+            ),
         )
 
     async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
@@ -432,6 +480,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         protected_gets = (
             "/",
+            "/readiness",
             "/onboarding",
             "/accounts",
             f"/accounts/{ACCOUNT_ID}/preview",
@@ -502,10 +551,41 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("New requests can be submitted", status.text)
         self.assertNotIn("Submissions are available", status.text)
 
+    def test_successful_login_refreshes_external_readiness(self):
+        self.harness.login()
+
+        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+
+    def test_failed_login_does_not_refresh_external_readiness(self):
+        client = self.harness.client()
+        login = client.get("/login")
+
+        response = client.post(
+            "/login",
+            data={
+                "username": "admin",
+                "password": "wrong-password",
+                "csrf_token": _hidden(login, "csrf_token"),
+            },
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.harness.accounts.discovery_calls, 0)
+
+    def test_readiness_refresh_failure_does_not_block_successful_login(self):
+        self.harness.accounts.discovery_error = RuntimeError("synthetic outage")
+
+        client, _ = self.harness.login()
+
+        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+        self.assertEqual(client.get("/").status_code, 200)
+
     def test_readiness_states_are_specific_and_safe(self):
         client, _ = self.harness.login()
         initial = client.get("/")
-        self.assertIn("unverified", initial.text)
+        self.assertIn('data-status="ready"', initial.text)
+        self.assertIn('data-status="unverified"', initial.text)
         self.assertIn("Zehnlabs API key is missing", initial.text)
 
         self.harness.accounts.gateway_readiness = ExternalReadiness(
@@ -520,13 +600,39 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             "Signal subscriptions are unavailable. The service will retry automatically."
         )
         response = client.get("/")
-        self.assertIn("unavailable", response.text)
+        self.assertNotIn('data-status="unavailable"', response.text)
+        self.assertNotIn('data-status="rejected"', response.text)
+        self.assertGreaterEqual(response.text.count('data-status="unknown"'), 2)
+        self.assertIn('data-status="unverified"', response.text)
         self.assertIn("unreachable or unauthenticated", response.text)
-        self.assertIn("rejected", response.text)
         self.assertIn("configured API key", response.text)
-        self.assertIn("degraded", response.text)
         self.assertNotIn("upstream-secret", response.text)
         self.assertNotIn("SELECT *", response.text)
+
+    def test_readiness_checking_fragment_updates_to_terminal_display_states(self):
+        client, _ = self.harness.login()
+        self.harness.accounts.begin_readiness_refresh()
+
+        checking = client.get("/")
+
+        self.assertIn('data-checking="true"', checking.text)
+        self.assertEqual(checking.text.count('data-status="checking"'), 2)
+        self.assertIn("/static/readiness.js?v=", checking.text)
+
+        self.harness.accounts.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+        )
+        self.harness.accounts.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.UNAVAILABLE,
+            message="Zehnlabs connectivity could not be verified.",
+        )
+        terminal = client.get("/readiness")
+
+        self.assertIn('data-checking="false"', terminal.text)
+        self.assertIn('data-status="ready"', terminal.text)
+        self.assertIn('data-status="unknown"', terminal.text)
+        self.assertNotIn('data-status="unavailable"', terminal.text)
 
     def test_notification_readiness_reports_configuration_without_exposing_channel(self):
         secret_channel = "private-notification-topic-7c9f"
@@ -587,6 +693,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         paths = (
             "/",
+            "/readiness",
             "/onboarding",
             "/accounts",
             f"/accounts/{ACCOUNT_ID}/preview",
@@ -620,6 +727,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
     def test_edit_opens_locally_without_account_discovery(self):
         client, _ = self.harness.login()
+        discovery_calls_after_login = self.harness.accounts.discovery_calls
         self.harness.accounts.discovery_error = RuntimeError("synthetic outage")
 
         edit = client.get(f"/accounts/{ACCOUNT_ID}/edit")
@@ -628,7 +736,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn('<button type="submit">Save</button>', edit.text)
         self.assertIn("Strategy One", edit.text)
         self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", edit.text)
-        self.assertEqual(self.harness.accounts.discovery_calls, 0)
+        self.assertEqual(
+            self.harness.accounts.discovery_calls, discovery_calls_after_login
+        )
 
     def test_edit_can_change_to_another_available_strategy(self):
         client, csrf_token = self.harness.login()

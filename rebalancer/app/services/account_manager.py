@@ -76,6 +76,7 @@ class SubscriberStatus(BaseModel):
 
 
 class ReadinessState(StrEnum):
+    CHECKING = "checking"
     MISSING = "missing"
     UNVERIFIED = "unverified"
     READY = "ready"
@@ -155,6 +156,68 @@ class AccountManager:
         self._reconcile_waiters.clear()
 
     async def discover(self) -> DiscoveryResult:
+        account_ids = await self._discover_managed_account_ids()
+        strategies = await self.refresh_strategy_catalog()
+        replacements = tuple(
+            ReplacementSetInfo(name=name, rules=len(rules))
+            for name, rules in sorted(REPLACEMENT_SETS.items())
+        )
+        self._discovered_accounts = set(account_ids)
+        return DiscoveryResult(
+            accounts=account_ids,
+            strategies=strategies,
+            replacement_sets=replacements,
+        )
+
+    async def refresh_readiness(self) -> None:
+        await asyncio.gather(
+            self._refresh_gateway_readiness(),
+            self._refresh_zehnlabs_readiness(),
+        )
+
+    async def _refresh_gateway_readiness(self) -> None:
+        try:
+            self._discovered_accounts = set(
+                await self._discover_managed_account_ids()
+            )
+        except ReadinessError:
+            pass
+        except Exception:
+            self.gateway_readiness = ExternalReadiness(
+                state=ReadinessState.UNAVAILABLE,
+                message="Gateway readiness could not be determined.",
+            )
+            self.logger.warning("Gateway readiness refresh failed unexpectedly.")
+
+    async def _refresh_zehnlabs_readiness(self) -> None:
+        try:
+            await self.refresh_strategy_catalog()
+        except ReadinessError:
+            pass
+        except Exception:
+            self.zehnlabs_readiness = ExternalReadiness(
+                state=ReadinessState.UNAVAILABLE,
+                message="Zehnlabs readiness could not be determined.",
+            )
+            self.logger.warning("Zehnlabs readiness refresh failed unexpectedly.")
+
+    def begin_readiness_refresh(self) -> bool:
+        if (
+            self.gateway_readiness.state == ReadinessState.CHECKING
+            or self.zehnlabs_readiness.state == ReadinessState.CHECKING
+        ):
+            return False
+        self.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.CHECKING,
+            message="Checking Gateway connectivity and authentication.",
+        )
+        self.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.CHECKING,
+            message="Checking Zehnlabs API-key access.",
+        )
+        return True
+
+    async def _discover_managed_account_ids(self) -> tuple[str, ...]:
         port = self.settings.ib_port or (
             self.config.ibkr.ports.live_internal
             if self.settings.trading_mode == "live"
@@ -182,17 +245,7 @@ class AccountManager:
             state=ReadinessState.READY,
             message="IBKR Gateway connectivity and authentication are verified.",
         )
-        strategies = await self.refresh_strategy_catalog()
-        replacements = tuple(
-            ReplacementSetInfo(name=name, rules=len(rules))
-            for name, rules in sorted(REPLACEMENT_SETS.items())
-        )
-        self._discovered_accounts = set(accounts.accounts)
-        return DiscoveryResult(
-            accounts=accounts.accounts,
-            strategies=strategies,
-            replacement_sets=replacements,
-        )
+        return accounts.accounts
 
     async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
         if not self.settings.zehnlabs_api_key.strip():

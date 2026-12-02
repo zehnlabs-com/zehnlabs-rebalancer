@@ -83,7 +83,7 @@ The dashboard is the management interface on both platforms. It supports Account
 
 A Preview never places or cancels orders. Live confirmations name the Account, Strategy, Replacement Set, action, and execution time and require an explicit acknowledgement. Disabling, removing, or changing an Account cancels its pending previews and rebalances. It does not stop a Run already in progress or cancel broker orders already submitted by that Run.
 
-The fixed username is `admin`. Rotating `DASHBOARD_ADMIN_PASSWORD` and restarting `rebalancer` invalidates every old dashboard session.
+The fixed username is `admin`. Rotating `DASHBOARD_ADMIN_PASSWORD` and restarting `rebalancer` invalidates every old dashboard session. After each successful login, the dashboard starts best-effort Gateway Account discovery and a Zehnlabs Strategy-catalog read without delaying the redirect. Overview shows `Checking` and updates the Readiness cards automatically; an external outage produces `Unknown` with a safe explanation but never blocks login.
 
 ## Durable state and restart behavior
 

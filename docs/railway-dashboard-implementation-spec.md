@@ -337,6 +337,7 @@ Implement these HTML routes:
 | `POST` | `/login` | Authenticate the fixed `admin` user and rotate the session ID. |
 | `POST` | `/logout` | Revoke the current session. |
 | `GET` | `/` | Status page: mode, onboarding state, Gateway, Zehnlabs, Ably, notification configuration state, pending work, and recent Runs. |
+| `GET` | `/readiness` | Authenticated server-rendered Readiness fragment used while login-triggered checks are running. |
 | `GET` | `/onboarding` | Redirect authenticated users to `/accounts`; retained only for old bookmarks. |
 | `POST` | `/onboarding/discover` | Compatibility alias for Account discovery; not linked by the dashboard. |
 | `POST` | `/onboarding/save` | Compatibility alias for Account saving; not linked by the dashboard. |
@@ -361,6 +362,8 @@ Implement these HTML routes:
 | `GET` | `/runs/{run_id}` | Purely presented verdict, Account impact, next action, timing, broker activity, planned orders, notes, investigation evidence, and safe errors. |
 
 All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF; they must not change Accounts, Work Items, Runs, schedules, or broker state.
+
+After successful authentication, `POST /login` must mark Gateway and Zehnlabs readiness `Checking`, return the authenticated redirect without waiting for external I/O, and attach one tracked post-response task that concurrently attempts best-effort managed-Account discovery and Strategy-catalog retrieval. Failure of either check must not prevent the other check, reject login, or invalidate the authenticated session. Overview must poll the authenticated HTML fragment while either check is running, replace only the Readiness cards, and stop automatically when both finish. External-readiness badges expose only `Checking`, `Ready`, `Unverified`, or `Unknown`; safe messages retain the more specific internal cause.
 
 ### 9.2 First-run Account setup
 
@@ -587,6 +590,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - Crawling every `GET` route leaves Account, Work Item, Run, schedule, and broker state unchanged; session creation and idle-timestamp refresh are the only permitted writes.
 - Wrong username and wrong password have the same status and public message.
 - Login rotates the session ID; logout, idle expiry, absolute expiry, and restart invalidation reject the old cookie.
+- Successful login immediately renders `Checking`, starts Gateway Account discovery and Zehnlabs Strategy-catalog retrieval once each after sending the redirect, and automatically replaces the Readiness fragment with terminal display states; either external failure leaves the other check independent and does not block the authenticated session.
 - Expired anonymous/authenticated sessions and stale login-failure rows are pruned according to section 10.1.
 - HTTPS and loopback-HTTP session cookies have the required transport-specific
   names and attributes and contain no credential or Account data.

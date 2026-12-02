@@ -25,6 +25,7 @@ from .routes import build_router
 
 _WEB_ROOT = Path(__file__).resolve().parent
 _DASHBOARD_CSS = _WEB_ROOT / "static" / "dashboard.css"
+_READINESS_JS = _WEB_ROOT / "static" / "readiness.js"
 
 _CSP = (
     "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
@@ -72,6 +73,9 @@ def create_web_app(
     )
     templates.env.globals["dashboard_css_version"] = hashlib.sha256(
         _DASHBOARD_CSS.read_bytes()
+    ).hexdigest()
+    templates.env.globals["readiness_js_version"] = hashlib.sha256(
+        _READINESS_JS.read_bytes()
     ).hexdigest()
     app.mount("/static", StaticFiles(directory=str(_WEB_ROOT / "static")), name="static")
 
