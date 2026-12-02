@@ -200,20 +200,13 @@ def build_router(
             if discovery is not None
             else tuple(getattr(application, "replacement_sets", lambda: ())())
         )
-        accounts_available_to_add = (
-            any(account_id not in stored for account_id in discovered)
-            if discovery is not None
-            else getattr(
-                application, "has_accounts_available_to_add", lambda: None
-            )()
-        )
         return {
             "rows": rows,
             "stored_account_ids": frozenset(stored),
             "editable_account_ids": editable,
             "adding_accounts": any(account_id not in stored for account_id in editable),
             "editing_saved_accounts": any(account_id in stored for account_id in editable),
-            "add_accounts_disabled": accounts_available_to_add is False,
+            "account_add": application.account_add_availability(),
             "discovery": discovery,
             "strategies": strategy_catalog,
             "strategy_names": frozenset(strategy.name for strategy in strategy_catalog),
@@ -315,35 +308,6 @@ def build_router(
         if session is None:
             return login_redirect()
         return RedirectResponse("/accounts", status_code=303)
-
-    @router.post("/onboarding/discover", response_class=HTMLResponse)
-    @router.post("/accounts/discover", response_class=HTMLResponse)
-    async def discover(
-        request: Request,
-        csrf_token: str = Form(""),
-    ) -> Response:
-        session = auth.require_post(request, csrf_token)
-        if session is None:
-            return forbidden()
-        try:
-            discovery = await application.discover()
-            error = None
-        except ReadinessError as exc:
-            discovery = None
-            error = str(exc)
-        except Exception:
-            discovery = None
-            error = "Account or strategy discovery is unavailable. Check Gateway authentication and Zehnlabs readiness."
-        return page(
-            request,
-            "accounts.html",
-            account_context(
-                discovery=discovery,
-                error=error,
-            ),
-            session,
-            status_code=503 if error else 200,
-        )
 
     @router.post("/onboarding/save", response_class=HTMLResponse)
     @router.post("/accounts/save", response_class=HTMLResponse)
@@ -490,6 +454,32 @@ def build_router(
             "accounts.html",
             account_context(),
             session,
+        )
+
+    @router.get("/accounts/add", response_class=HTMLResponse)
+    async def add_accounts(request: Request) -> Response:
+        session = authenticated(request)
+        if session is None:
+            return login_redirect()
+        availability = application.account_add_availability()
+        discovery = application.login_discovery()
+        if not availability.enabled or discovery is None:
+            return RedirectResponse("/accounts", status_code=303)
+        return page(
+            request,
+            "accounts.html",
+            account_context(discovery=discovery),
+            session,
+        )
+
+    @router.get("/accounts/add-action", response_class=HTMLResponse)
+    async def account_add_action(request: Request) -> Response:
+        if authenticated(request) is None:
+            return login_redirect()
+        return templates.TemplateResponse(
+            request=request,
+            name="account_add_action.html",
+            context={"account_add": application.account_add_availability()},
         )
 
     @router.get("/accounts/{account_id}/edit", response_class=HTMLResponse)

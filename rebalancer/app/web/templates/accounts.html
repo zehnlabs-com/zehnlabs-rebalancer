@@ -4,16 +4,7 @@
 {% block content %}
 {% call ui.page_header('Configuration', 'Accounts', 'Configure brokerage accounts and connect them to strategies.') %}
   {% if not editable_account_ids %}
-  <form method="post" action="/accounts/discover">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% if add_accounts_disabled %}
-    <span class="disabled-button" title="No accounts available to add">
-      <button type="submit" disabled>Add</button>
-    </span>
-    {% else %}
-    <button type="submit">Add</button>
-    {% endif %}
-  </form>
+  {% include "account_add_action.html" %}
   {% endif %}
 {% endcall %}
 
@@ -127,4 +118,5 @@
   </div>
 </details>
 {% endif %}
+<script defer src="/static/fragment_poll.js?v={{ fragment_poll_js_version }}"></script>
 {% endblock %}

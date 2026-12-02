@@ -6,10 +6,7 @@
   {% if status.onboarded %}
     <a class="button button--brand-cta" href="/accounts">Manage accounts</a>
   {% else %}
-    <form method="post" action="/accounts/discover">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Add accounts</button>
-    </form>
+    <a class="button" href="/accounts">Add accounts</a>
   {% endif %}
 {% endcall %}
 
@@ -50,11 +47,11 @@
 
 <section class="panel" aria-labelledby="readiness-title">
   <div class="panel__header">
-    <div><h2 id="readiness-title">Readiness</h2><p>Connectivity is checked after sign-in and during account discovery.</p></div>
+    <div><h2 id="readiness-title">Readiness</h2><p>Connectivity is checked after sign-in.</p></div>
   </div>
   <div class="panel__body">{% include "readiness.html" %}</div>
 </section>
-<script defer src="/static/readiness.js?v={{ readiness_js_version }}"></script>
+<script defer src="/static/fragment_poll.js?v={{ fragment_poll_js_version }}"></script>
 
 <section class="section" aria-labelledby="recent-runs-title">
   <div class="section-heading">

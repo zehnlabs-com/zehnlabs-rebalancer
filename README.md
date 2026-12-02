@@ -44,7 +44,7 @@ A failed planning Run retains the Account and price inputs collected before the 
 
 For a remote VPS, reach the dashboard through an SSH tunnel, private VPN, or a separately configured HTTPS reverse proxy. Do not publish its plain HTTP port.
 
-Account setup discovers managed IBKR Accounts and available Strategies, validates every assignment, and stores the complete Account set in SQLite. Preview and rebalance actions are available after an Account is saved. No `accounts.yaml` or `config.yaml` edit is part of normal operation.
+Successful login discovers managed IBKR Accounts and available Strategies once and keeps that transient result for Account setup. The Overview `Add accounts` link only navigates to Accounts; the Accounts Add action uses the login result without another external request. Saving validates every assignment and stores the complete Account set in SQLite. Preview and rebalance actions are available after an Account is saved. No `accounts.yaml` or `config.yaml` edit is part of normal operation.
 
 See [Docker operations](docs/docker.md) for backups, upgrades, and multi-instance port settings.
 
@@ -79,11 +79,11 @@ Railway provides backup tooling; templates do not guarantee that backup schedule
 
 ## Dashboard operations
 
-The dashboard is the management interface on both platforms. It supports Account discovery and assignment, Preview, immediate or next-open rebalance, pending-action cancellation, enablement changes, and 30-day Run history. The Activity page keeps pending actions ahead of recent history and presents durable internal Work Items in user-facing language. Account import is offered only on an empty installation; Export remains available afterward and preserves the `accounts.yaml` document shape.
+The dashboard is the management interface on both platforms. Login performs Account discovery; the dashboard uses that result for Account assignment, Preview, immediate or next-open rebalance, pending-action cancellation, enablement changes, and 30-day Run history. The Activity page keeps pending actions ahead of recent history and presents durable internal Work Items in user-facing language. Account import is offered only on an empty installation; Export remains available afterward and preserves the `accounts.yaml` document shape.
 
 A Preview never places or cancels orders. Live confirmations name the Account, Strategy, Replacement Set, action, and execution time and require an explicit acknowledgement. Disabling, removing, or changing an Account cancels its pending previews and rebalances. It does not stop a Run already in progress or cancel broker orders already submitted by that Run.
 
-The fixed username is `admin`. Rotating `DASHBOARD_ADMIN_PASSWORD` and restarting `rebalancer` invalidates every old dashboard session. After each successful login, the dashboard starts best-effort Gateway Account discovery and a Zehnlabs Strategy-catalog read without delaying the redirect. Overview shows `Checking` and updates the Readiness cards automatically; an external outage produces `Unknown` with a safe explanation but never blocks login.
+The fixed username is `admin`. Rotating `DASHBOARD_ADMIN_PASSWORD` and restarting `rebalancer` invalidates every old dashboard session. A successful login starts best-effort Gateway Account discovery and a Zehnlabs Strategy-catalog read without delaying the redirect. If another login occurs while that check is running, both sessions share the one in-flight result instead of opening duplicate discovery connections. A later login starts a fresh check after the prior one finishes. Overview shows `Checking` and updates the Readiness cards automatically; Accounts keeps Add disabled while checking and enables it automatically only when the completed login result contains an unsaved Account and usable Strategy choices. An external outage produces `Unknown`, leaves Add disabled with a safe explanation, and never blocks login. Log out and back in after a terminal result to refresh or retry discovery.
 
 ## Durable state and restart behavior
 

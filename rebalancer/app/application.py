@@ -13,6 +13,7 @@ from .allocations import StrategyCatalogEntry
 from .presentation import format_strategy_name
 from .results import RunOutcome, RunSource, WorkAction
 from .services.account_manager import (
+    AccountAddAvailability,
     AccountManager,
     AccountSaveResult,
     DiscoveryResult,
@@ -127,7 +128,6 @@ class RebalancerApplication:
         self.work = work
         self.executor = executor
         self.accepting_mutations = True
-        self._discovered_account_ids: Optional[frozenset[str]] = None
 
     async def status(self) -> DashboardStatus:
         subscriber_status = await self.accounts.subscriber_status()
@@ -226,23 +226,17 @@ class RebalancerApplication:
             critical_storage_error=self.executor.critical_storage_error,
         )
 
-    async def discover(self) -> DiscoveryResult:
-        self._require_mutations()
-        result = await self.accounts.discover()
-        self._discovered_account_ids = frozenset(result.accounts)
-        return result
-
     def begin_readiness_refresh(self) -> bool:
         return self.accounts.begin_readiness_refresh()
 
     async def refresh_readiness(self) -> None:
         await self.accounts.refresh_readiness()
 
-    def has_accounts_available_to_add(self) -> Optional[bool]:
-        if self._discovered_account_ids is None:
-            return None
-        stored = {account.account_id for account in self.list_accounts()}
-        return bool(self._discovered_account_ids - stored)
+    def login_discovery(self) -> Optional[DiscoveryResult]:
+        return self.accounts.login_discovery()
+
+    def account_add_availability(self) -> AccountAddAvailability:
+        return self.accounts.account_add_availability()
 
     async def replace_accounts(
         self, accounts: Sequence[AccountConfig]

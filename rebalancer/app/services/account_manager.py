@@ -56,6 +56,14 @@ class DiscoveryResult(BaseModel):
     replacement_sets: tuple[ReplacementSetInfo, ...]
 
 
+class AccountAddAvailability(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool
+    checking: bool
+    message: str
+
+
 class AccountSaveResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -128,7 +136,7 @@ class AccountManager:
         self._reconcile_generation = 0
         self._reconcile_waiters: list[tuple[int, asyncio.Future[bool]]] = []
         self._stopping = False
-        self._discovered_accounts: set[str] = set()
+        self._login_discovery: Optional[DiscoveryResult] = None
         self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
         self.gateway_readiness = self._initial_gateway_readiness()
         self.zehnlabs_readiness = self._initial_zehnlabs_readiness()
@@ -155,51 +163,45 @@ class AccountManager:
                 waiter.set_result(False)
         self._reconcile_waiters.clear()
 
-    async def discover(self) -> DiscoveryResult:
-        account_ids = await self._discover_managed_account_ids()
-        strategies = await self.refresh_strategy_catalog()
-        replacements = tuple(
-            ReplacementSetInfo(name=name, rules=len(rules))
-            for name, rules in sorted(REPLACEMENT_SETS.items())
-        )
-        self._discovered_accounts = set(account_ids)
-        return DiscoveryResult(
-            accounts=account_ids,
-            strategies=strategies,
-            replacement_sets=replacements,
-        )
-
     async def refresh_readiness(self) -> None:
-        await asyncio.gather(
+        account_ids, strategies = await asyncio.gather(
             self._refresh_gateway_readiness(),
             self._refresh_zehnlabs_readiness(),
         )
-
-    async def _refresh_gateway_readiness(self) -> None:
-        try:
-            self._discovered_accounts = set(
-                await self._discover_managed_account_ids()
+        if account_ids is not None and strategies is not None:
+            self._login_discovery = DiscoveryResult(
+                accounts=account_ids,
+                strategies=strategies,
+                replacement_sets=self.replacement_sets(),
             )
+
+    async def _refresh_gateway_readiness(self) -> Optional[tuple[str, ...]]:
+        try:
+            return await self._discover_managed_account_ids()
         except ReadinessError:
-            pass
+            return None
         except Exception:
             self.gateway_readiness = ExternalReadiness(
                 state=ReadinessState.UNAVAILABLE,
                 message="Gateway readiness could not be determined.",
             )
             self.logger.warning("Gateway readiness refresh failed unexpectedly.")
+            return None
 
-    async def _refresh_zehnlabs_readiness(self) -> None:
+    async def _refresh_zehnlabs_readiness(
+        self,
+    ) -> Optional[tuple[StrategyCatalogEntry, ...]]:
         try:
-            await self.refresh_strategy_catalog()
+            return await self.refresh_strategy_catalog()
         except ReadinessError:
-            pass
+            return None
         except Exception:
             self.zehnlabs_readiness = ExternalReadiness(
                 state=ReadinessState.UNAVAILABLE,
                 message="Zehnlabs readiness could not be determined.",
             )
             self.logger.warning("Zehnlabs readiness refresh failed unexpectedly.")
+            return None
 
     def begin_readiness_refresh(self) -> bool:
         if (
@@ -207,6 +209,7 @@ class AccountManager:
             or self.zehnlabs_readiness.state == ReadinessState.CHECKING
         ):
             return False
+        self._login_discovery = None
         self.gateway_readiness = ExternalReadiness(
             state=ReadinessState.CHECKING,
             message="Checking Gateway connectivity and authentication.",
@@ -289,6 +292,46 @@ class AccountManager:
             for name, rules in sorted(REPLACEMENT_SETS.items())
         )
 
+    def login_discovery(self) -> Optional[DiscoveryResult]:
+        return self._login_discovery
+
+    def account_add_availability(self) -> AccountAddAvailability:
+        if self._login_discovery is None:
+            checking = (
+                self.gateway_readiness.state == ReadinessState.CHECKING
+                or self.zehnlabs_readiness.state == ReadinessState.CHECKING
+            )
+            return AccountAddAvailability(
+                enabled=False,
+                checking=checking,
+                message=(
+                    "Checking for accounts to add."
+                    if checking
+                    else "Account discovery is unavailable. Log out and back in to retry."
+                ),
+            )
+        stored = {
+            account.account_id
+            for account in self.state.list_accounts(self.settings.trading_mode)
+        }
+        if not self._login_discovery.strategies:
+            return AccountAddAvailability(
+                enabled=False,
+                checking=False,
+                message="No Strategies are available to assign.",
+            )
+        if set(self._login_discovery.accounts) - stored:
+            return AccountAddAvailability(
+                enabled=True,
+                checking=False,
+                message="Accounts discovered at login are available to add.",
+            )
+        return AccountAddAvailability(
+            enabled=False,
+            checking=False,
+            message="No accounts available to add.",
+        )
+
     def strategy_display_name(self, strategy_name: str) -> str:
         return next(
             (
@@ -306,11 +349,16 @@ class AccountManager:
             account.account_id: account
             for account in self.state.list_accounts(self.settings.trading_mode)
         }
+        discovered = (
+            set(self._login_discovery.accounts)
+            if self._login_discovery is not None
+            else set()
+        )
         undiscovered = sorted(
             account.account_id
             for account in candidate
             if account.account_id not in existing
-            and account.account_id not in self._discovered_accounts
+            and account.account_id not in discovered
         )
         if undiscovered:
             raise ValueError(

@@ -339,12 +339,12 @@ Implement these HTML routes:
 | `GET` | `/` | Status page: mode, onboarding state, Gateway, Zehnlabs, Ably, notification configuration state, pending work, and recent Runs. |
 | `GET` | `/readiness` | Authenticated server-rendered Readiness fragment used while login-triggered checks are running. |
 | `GET` | `/onboarding` | Redirect authenticated users to `/accounts`; retained only for old bookmarks. |
-| `POST` | `/onboarding/discover` | Compatibility alias for Account discovery; not linked by the dashboard. |
 | `POST` | `/onboarding/save` | Compatibility alias for Account saving; not linked by the dashboard. |
 | `POST` | `/onboarding/preview` | Compatibility endpoint for existing bulk Preview receipts; not linked by the dashboard. |
 | `POST` | `/onboarding/finish` | Compatibility endpoint for existing initialization receipts; not linked by the dashboard. |
 | `GET` | `/accounts` | Show saved current-mode Accounts read-only, with explicit Add and Edit actions. |
-| `POST` | `/accounts/discover` | Discover new managed IBKR Accounts and refresh Strategy choices. |
+| `GET` | `/accounts/add` | Show unsaved Accounts and Strategy choices from the successful login discovery result; perform no external I/O. |
+| `GET` | `/accounts/add-action` | Authenticated server-rendered Add-action fragment used while login discovery is running. |
 | `POST` | `/accounts/save` | Validate and atomically save all current-mode Account rows. |
 | `POST` | `/accounts/import` | Validate and import the current `accounts.yaml` format for migration. |
 | `GET` | `/accounts/export` | Download the current configuration in the existing `accounts.yaml` format. |
@@ -363,22 +363,22 @@ Implement these HTML routes:
 
 All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF; they must not change Accounts, Work Items, Runs, schedules, or broker state.
 
-After successful authentication, `POST /login` must mark Gateway and Zehnlabs readiness `Checking`, return the authenticated redirect without waiting for external I/O, and attach one tracked post-response task that concurrently attempts best-effort managed-Account discovery and Strategy-catalog retrieval. Failure of either check must not prevent the other check, reject login, or invalidate the authenticated session. Overview must poll the authenticated HTML fragment while either check is running, replace only the Readiness cards, and stop automatically when both finish. External-readiness badges expose only `Checking`, `Ready`, `Unverified`, or `Unknown`; safe messages retain the more specific internal cause.
+After successful authentication, `POST /login` must return the authenticated redirect without waiting for external I/O. If no login discovery is running, it must discard the prior transient result, mark Gateway and Zehnlabs readiness `Checking`, and attach one tracked post-response task that concurrently attempts best-effort managed-Account discovery and Strategy-catalog retrieval. An overlapping successful login must share the existing in-flight check and eventual result rather than start duplicate external calls or clear that result. A successful login after the check reaches terminal state starts a fresh check. Failure of either dependency check must not prevent the other check, reject login, or invalidate an authenticated session. Only this post-login task performs managed-Account discovery. When both checks succeed, store one transient typed login result containing the managed Accounts, Strategy catalog, and built-in Replacement Sets. Overview must poll the authenticated HTML fragment while either check is running, replace only the Readiness cards, and stop automatically when both finish. External-readiness badges expose only `Checking`, `Ready`, `Unverified`, or `Unknown`; safe messages retain the more specific internal cause.
 
 ### 9.2 First-run Account setup
 
 An installation is ready for the current trading mode when at least one valid Account row exists for that mode and all enabled Accounts have valid assignments. There is no separate onboarding wizard. The Accounts page must:
 
-The empty Overview's `Add accounts` action submits directly to Account discovery; it must not send the user through an intermediate empty Accounts page that requires the same action again.
+The empty Overview's always-enabled `Add accounts` action only navigates to `/accounts`; it never performs discovery. On Accounts, Add is disabled by default and while login discovery is running. The page polls the authenticated Add-action fragment so no refresh is required. Enable Add if and only if the completed login result contains at least one unsaved Account and usable Strategy choices. Clicking enabled Add renders that cached result without external I/O. No result, failed discovery, no unsaved Accounts, or no Strategy choices keeps Add disabled with an accurate explanation. Logout/login is the only way to refresh or retry managed-Account discovery.
 
 1. show whether required environment settings are present without displaying their values;
-2. establish that Gateway is reachable and authenticated, retrieve managed IBKR Accounts, retrieve the Zehnlabs Strategy catalog, and load built-in Replacement Sets;
+2. consume the successful login result that established Gateway authentication and retrieved managed IBKR Accounts, the Zehnlabs Strategy catalog, and built-in Replacement Sets;
 3. present newly discovered Accounts with constrained Strategy and optional Replacement Set dropdowns plus an `Enabled` control;
 4. validate the complete submission, verify allocation access for every selected Strategy, and save all current-mode Accounts atomically.
 
 Discovery results are transient and are not Account rows until the user saves. Every new Account displayed by the add flow is stored when the user selects Save Accounts. Every stored Account, including a disabled Account, has a valid Strategy assignment; disabling preserves that assignment for later re-enablement.
 
-Saved Accounts are read-only by default. Edit explicitly unlocks one saved Account from durable state, refreshes the Strategy catalog without requiring Gateway discovery, and falls back to the cached current assignment if Zehnlabs is unavailable. It hides Preview, Rebalance, and Schedule until the change is saved or cancelled. Opening Edit must not depend on Gateway or Zehnlabs availability. New unsaved Accounts never show those actions. After successful discovery, disable Add when every discovered Account is already saved and expose `No accounts available to add` as its hover tooltip. Strategy controls submit the catalog slug internally but display only the catalog `long_name`, with a readable non-slug fallback for retained history.
+Saved Accounts are read-only by default. Edit explicitly unlocks one saved Account from durable state, refreshes the Strategy catalog without requiring Gateway discovery, and falls back to the cached current assignment if Zehnlabs is unavailable. It hides Preview, Rebalance, and Schedule until the change is saved or cancelled. Opening Edit must not depend on Gateway or Zehnlabs availability. New unsaved Accounts never show those actions. After successful login discovery, disable Add when every discovered Account is already saved and expose `No accounts available to add` as its hover tooltip. Strategy controls submit the catalog slug internally but display only the catalog `long_name`, with a readable non-slug fallback for retained history.
 
 The persistent footer establishes `America/New_York` as the dashboard timezone; individual timestamps do not repeat the timezone. If the market is closed, confirmation pages show the exact next execution time and must not claim that a rebalance already occurred.
 
@@ -590,7 +590,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - Crawling every `GET` route leaves Account, Work Item, Run, schedule, and broker state unchanged; session creation and idle-timestamp refresh are the only permitted writes.
 - Wrong username and wrong password have the same status and public message.
 - Login rotates the session ID; logout, idle expiry, absolute expiry, and restart invalidation reject the old cookie.
-- Successful login immediately renders `Checking`, starts Gateway Account discovery and Zehnlabs Strategy-catalog retrieval once each after sending the redirect, and automatically replaces the Readiness fragment with terminal display states; either external failure leaves the other check independent and does not block the authenticated session.
+- Successful login immediately renders `Checking`, starts Gateway Account discovery and Zehnlabs Strategy-catalog retrieval once each after sending the redirect, and automatically replaces the Readiness fragment with terminal display states; either external failure leaves the other check independent and does not block the authenticated session. An overlapping login shares the in-flight result without duplicate calls; a later login after terminal completion starts a fresh check. No other route calls managed-Account discovery.
 - Expired anonymous/authenticated sessions and stale login-failure rows are pruned according to section 10.1.
 - HTTPS and loopback-HTTP session cookies have the required transport-specific
   names and attributes and contain no credential or Account data.
@@ -600,7 +600,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - Authenticated HTML responses contain all required security and cache headers; CORS is not enabled.
 - Validation errors are escaped, actionable, and contain no trace, secret, SQL, or filesystem path.
 - `/onboarding` redirects to `/accounts`, and no dashboard page or status copy presents a separate onboarding flow.
-- Discovery renders only new Accounts as editable, uses constrained Strategy dropdowns with long display names, and shows no Preview, Rebalance Now, or Schedule action until save succeeds.
+- Overview `Add accounts` only navigates to Accounts. Accounts Add is disabled before/while discovery, automatically reflects completion, and enables only for a usable login result with unsaved Accounts. The Add view renders only those new Accounts as editable from the cached result, makes no external call, uses constrained Strategy dropdowns with long display names, and shows no Preview, Rebalance Now, or Schedule action until save succeeds.
 - Saved Accounts render read-only until Edit is selected; Edit opens without external discovery, hides trading actions, and preserves validation errors next to the correct fields.
 - Activity keeps every pending/running action visible ahead of bounded recent history, and Run outcomes use accurate success, warning, and failure semantics.
 - Saving a valid first Account makes the installation ready without automatically creating a Preview, rebalance, or other pending action.
@@ -637,7 +637,7 @@ The implementation is complete only when all of these scenarios pass:
    created only from the template URL each create the two services and two volumes, use the exact
    approved image digests with auto-updates off, generate the admin password, expose only the
    dashboard through HTTPS, and preserve state across a rebalancer redeploy.
-3. **Paper Account setup:** with separately supplied paper credentials, discovery lists the managed paper Accounts and available Strategies; inaccessible Strategies cannot be saved; saved enabled Accounts expose Preview, Rebalance Now, and Schedule actions.
+3. **Paper Account setup:** with separately supplied paper credentials, login discovery lists the managed paper Accounts and available Strategies; Overview only navigates to Accounts; cached Add performs no external I/O; inaccessible Strategies cannot be saved; saved enabled Accounts expose Preview, Rebalance Now, and Schedule actions.
 4. **Day-to-day operation:** a logged-in user can Preview, rebalance, schedule, cancel pending actions, enable/disable Accounts, change assignments, and inspect Run details. Repeated requests never place duplicate actions.
 5. **Signal operation:** allocation signals continue to route to every enabled Account for the Strategy, produce the same trading behavior as before, write Run history to SQLite, and preserve retry-once behavior.
 6. **Restart safety:** completed state survives; pending work remains scheduled; work interrupted during process shutdown is visibly marked `interrupted` and is not replayed.

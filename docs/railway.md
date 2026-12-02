@@ -464,8 +464,8 @@ The shareable template and README button require all of the following:
   the approved digests;
 - volume ownership works on a fresh deployment and both volumes survive restart and redeploy;
 - shared mode changes, health checks, restart policies, and the shutdown period behave as documented;
-- Account and Strategy discovery, allocation access, Preview, paper rebalances, schedules, Run
-  history, and restart recovery work with separately supplied paper credentials;
+- login-only Account discovery, cached Account Add, Strategy access, Preview, paper rebalances,
+  schedules, Run history, and restart recovery work with separately supplied paper credentials;
 - daily and weekly schedules are enabled for both reference-project volumes;
 - manual backups of both volumes restore successfully inside the paper-only reference project and
   environment; and
@@ -515,7 +515,7 @@ To upgrade, the subscriber should:
 3. change only the `rebalancer` image source to the announced pinned reference, unless the
    release explicitly includes a Gateway update;
 4. leave image auto-updates off and deploy the staged change;
-5. verify health, confirm dashboard login briefly shows `Checking` and automatically refreshes Gateway and Zehnlabs readiness, and review Run history;
+5. verify health, confirm dashboard login briefly shows `Checking`, automatically refreshes Gateway and Zehnlabs readiness, and enables Accounts Add only from that login result; confirm Overview `Add accounts` only navigates to Accounts, then review Run history;
 6. run a Preview before the next live rebalance; and
 7. retain the pre-upgrade backups until the new release is accepted.
 

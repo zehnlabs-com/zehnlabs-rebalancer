@@ -34,6 +34,7 @@ from app.results import (
     WorkAction,
 )
 from app.services.account_manager import (
+    AccountAddAvailability,
     AccountSaveResult,
     DiscoveryResult,
     ExternalReadiness,
@@ -130,6 +131,7 @@ class FakeAccountManager:
         self.catalog_refresh_calls = 0
         self.discovery_error: Exception | None = None
         self.save_error: Exception | None = None
+        self._login_discovery: DiscoveryResult | None = None
         self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
         self.gateway_readiness = ExternalReadiness(
             state=ReadinessState.UNVERIFIED,
@@ -143,20 +145,13 @@ class FakeAccountManager:
     async def subscriber_status(self):
         return SimpleNamespace(ably_connected=False)
 
-    async def discover(self) -> DiscoveryResult:
-        self.discovery_calls += 1
-        if self.discovery_error is not None:
-            raise self.discovery_error
-        return DiscoveryResult(
-            accounts=(ACCOUNT_ID,),
-            strategies=(
-                StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
-                StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
-            ),
-            replacement_sets=(),
-        )
-
     def begin_readiness_refresh(self) -> bool:
+        if (
+            self.gateway_readiness.state == ReadinessState.CHECKING
+            or self.zehnlabs_readiness.state == ReadinessState.CHECKING
+        ):
+            return False
+        self._login_discovery = None
         self.gateway_readiness = ExternalReadiness(
             state=ReadinessState.CHECKING,
             message="Checking Gateway connectivity and authentication.",
@@ -169,6 +164,7 @@ class FakeAccountManager:
 
     async def refresh_readiness(self) -> None:
         self.discovery_calls += 1
+        self._login_discovery = None
         if self.discovery_error is not None:
             self.gateway_readiness = ExternalReadiness(
                 state=ReadinessState.UNAVAILABLE,
@@ -193,6 +189,55 @@ class FakeAccountManager:
                 "Zehnlabs API-key access is verified."
                 if self.settings.zehnlabs_api_key.strip()
                 else "Zehnlabs API key is missing."
+            ),
+        )
+        if self.settings.zehnlabs_api_key.strip():
+            self._strategy_catalog = (
+                StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
+                StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
+            )
+            self._login_discovery = DiscoveryResult(
+                accounts=(ACCOUNT_ID,),
+                strategies=self._strategy_catalog,
+                replacement_sets=(),
+            )
+
+    def login_discovery(self) -> DiscoveryResult | None:
+        return self._login_discovery
+
+    def account_add_availability(self) -> AccountAddAvailability:
+        if self._login_discovery is None:
+            checking = (
+                self.gateway_readiness.state == ReadinessState.CHECKING
+                or self.zehnlabs_readiness.state == ReadinessState.CHECKING
+            )
+            return AccountAddAvailability(
+                enabled=False,
+                checking=checking,
+                message=(
+                    "Checking for accounts to add."
+                    if checking
+                    else "Account discovery is unavailable. Log out and back in to retry."
+                ),
+            )
+        stored = {
+            account.account_id
+            for account in self.state.list_accounts(self.settings.trading_mode)
+        }
+        if not self._login_discovery.strategies:
+            return AccountAddAvailability(
+                enabled=False,
+                checking=False,
+                message="No Strategies are available to assign.",
+            )
+        enabled = bool(set(self._login_discovery.accounts) - stored)
+        return AccountAddAvailability(
+            enabled=enabled,
+            checking=False,
+            message=(
+                "Accounts discovered at login are available to add."
+                if enabled
+                else "No accounts available to add."
             ),
         )
 
@@ -344,6 +389,7 @@ class DashboardHarness:
         include_account: bool = True,
         market_open: bool = True,
         railway_environment_id: str = "",
+        zehnlabs_api_key: str = "",
         user_notifications_enabled: bool = False,
         user_notifications_channel: str = "",
     ):
@@ -354,6 +400,7 @@ class DashboardHarness:
             trading_mode=trading_mode,
             dashboard_admin_password=PASSWORD,
             railway_environment_id=railway_environment_id,
+            zehnlabs_api_key=zehnlabs_api_key,
             user_notifications_enabled=user_notifications_enabled,
             user_notifications_channel=user_notifications_channel,
         )
@@ -483,6 +530,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             "/readiness",
             "/onboarding",
             "/accounts",
+            "/accounts/add",
+            "/accounts/add-action",
             f"/accounts/{ACCOUNT_ID}/preview",
             f"/accounts/{ACCOUNT_ID}/rebalance",
             f"/accounts/{ACCOUNT_ID}/schedule",
@@ -504,11 +553,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         protected_posts = (
             "/logout",
-            "/onboarding/discover",
             "/onboarding/save",
             "/onboarding/preview",
             "/onboarding/finish",
-            "/accounts/discover",
             "/accounts/save",
             "/accounts/import",
             f"/accounts/{ACCOUNT_ID}/remove",
@@ -531,6 +578,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         ):
             with self.subTest(method=method, path=path):
                 self.assertEqual(client.request(method, path).status_code, 405)
+
+        for removed_path in ("/onboarding/discover", "/accounts/discover"):
+            with self.subTest(removed_path=removed_path):
+                self.assertEqual(client.post(removed_path).status_code, 404)
 
     def test_authenticated_html_security_headers_and_no_cors(self):
         client, _ = self.harness.login()
@@ -580,6 +631,80 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         self.assertEqual(self.harness.accounts.discovery_calls, 1)
         self.assertEqual(client.get("/").status_code, 200)
+        accounts = client.get("/accounts")
+        self.assertIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            accounts.text,
+        )
+        self.assertIn("Account discovery is unavailable", accounts.text)
+
+    def test_login_discovery_disables_add_when_every_account_is_saved(self):
+        self.harness.close()
+        self.harness = DashboardHarness(zehnlabs_api_key="synthetic-key")
+        client, _ = self.harness.login()
+
+        accounts = client.get("/accounts")
+
+        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+        self.assertIn(
+            'title="No accounts available to add."', accounts.text
+        )
+        self.assertIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            accounts.text,
+        )
+
+        self.harness.state.replace_accounts("paper", [])
+        accounts = client.get("/accounts")
+        self.assertNotIn(
+            'title="No accounts available to add"', accounts.text
+        )
+        self.assertIn('href="/accounts/add">Add</a>', accounts.text)
+
+    def test_overview_and_add_use_only_the_login_discovery_result(self):
+        self.harness.close()
+        self.harness = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
+        client, _ = self.harness.login()
+        discovery_calls = self.harness.accounts.discovery_calls
+
+        overview = client.get("/")
+        accounts = client.get("/accounts")
+        add = client.get("/accounts/add")
+
+        self.assertIn('<a class="button" href="/accounts">Add accounts</a>', overview.text)
+        self.assertNotIn("/accounts/discover", overview.text)
+        self.assertIn('href="/accounts/add">Add</a>', accounts.text)
+        self.assertEqual(add.status_code, 200)
+        self.assertIn('<button type="submit">Save</button>', add.text)
+        self.assertEqual(self.harness.accounts.discovery_calls, discovery_calls)
+
+    def test_accounts_add_action_updates_when_login_discovery_finishes(self):
+        self.harness.close()
+        self.harness = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
+        client, _ = self.harness.login()
+        self.harness.accounts.begin_readiness_refresh()
+
+        checking = client.get("/accounts")
+        self.assertIn('data-checking="true"', checking.text)
+        self.assertIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            checking.text,
+        )
+        self.assertIn("/static/fragment_poll.js?v=", checking.text)
+        self.assertIn('aria-describedby="account-add-message"', checking.text)
+        self.assertIn("Checking for accounts to add.", checking.text)
+
+        asyncio.run(self.harness.accounts.refresh_readiness())
+        available = client.get("/accounts/add-action")
+
+        self.assertIn('data-checking="false"', available.text)
+        self.assertIn('href="/accounts/add">Add</a>', available.text)
 
     def test_readiness_states_are_specific_and_safe(self):
         client, _ = self.harness.login()
@@ -617,7 +742,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         self.assertIn('data-checking="true"', checking.text)
         self.assertEqual(checking.text.count('data-status="checking"'), 2)
-        self.assertIn("/static/readiness.js?v=", checking.text)
+        self.assertIn("/static/fragment_poll.js?v=", checking.text)
 
         self.harness.accounts.gateway_readiness = ExternalReadiness(
             state=ReadinessState.READY,
@@ -696,6 +821,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             "/readiness",
             "/onboarding",
             "/accounts",
+            "/accounts/add-action",
             f"/accounts/{ACCOUNT_ID}/preview",
             f"/accounts/{ACCOUNT_ID}/rebalance",
             f"/accounts/{ACCOUNT_ID}/schedule",
@@ -764,24 +890,18 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             "strategy-two",
         )
 
-    def test_add_is_disabled_after_discovery_finds_no_new_accounts(self):
-        client, csrf_token = self.harness.login()
+    def test_add_is_disabled_when_login_finds_no_new_accounts(self):
+        self.harness.close()
+        self.harness = DashboardHarness(zehnlabs_api_key="synthetic-key")
+        client, _ = self.harness.login()
 
-        discovered = client.post(
-            "/accounts/discover",
-            data={"csrf_token": csrf_token},
-            headers={"Origin": ORIGIN},
+        accounts = client.get("/accounts")
+
+        self.assertIn('title="No accounts available to add."', accounts.text)
+        self.assertIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            accounts.text,
         )
-        reloaded = client.get("/accounts")
-
-        for response in (discovered, reloaded):
-            self.assertEqual(response.status_code, 200)
-            self.assertIn(
-                'title="No accounts available to add"', response.text
-            )
-            self.assertIn(
-                '<button type="submit" disabled>Add</button>', response.text
-            )
 
     def test_cross_session_csrf_and_cross_origin_posts_create_no_work(self):
         first, first_csrf = self.harness.login()
@@ -1338,20 +1458,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertEqual(self.harness.executor.place_calls, 0)
         self.assertEqual(self.harness.executor.cancel_calls, 0)
 
-    def test_readiness_assignment_and_allocation_failures_are_safe_and_atomic(self):
+    def test_assignment_and_allocation_failures_are_safe_and_atomic(self):
         client, csrf_token = self.harness.login()
-        secret = "upstream-secret C:\\private\\state.db SELECT * FROM accounts"
-        self.harness.accounts.discovery_error = RuntimeError(secret)
-        discovery = client.post(
-            "/onboarding/discover",
-            data={"csrf_token": csrf_token},
-            headers={"Origin": ORIGIN},
-        )
-        self.assertEqual(discovery.status_code, 503)
-        self.assertIn("discovery is unavailable", discovery.text)
-        self.assertNotIn(secret, discovery.text)
-        self.harness.accounts.discovery_error = None
-
         invalid_assignment = client.post(
             "/onboarding/save",
             data={
@@ -1712,31 +1820,27 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         after = client.get("/")
         self.assertIn("Add at least one account", after.text)
-        self.assertIn('action="/accounts/discover"', after.text)
-        self.assertIn(">Add accounts</button>", after.text)
+        self.assertIn('<a class="button" href="/accounts">Add accounts</a>', after.text)
+        self.assertNotIn("/accounts/discover", after.text)
         self.assertNotIn("Go to Accounts", after.text)
         self.assertNotIn("onboarding", after.text.lower())
 
-    def test_empty_overview_add_accounts_starts_discovery_directly(self):
-        fresh = DashboardHarness(include_account=False)
+    def test_empty_overview_add_accounts_only_navigates_to_accounts(self):
+        fresh = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
         try:
-            client, csrf = fresh.login()
+            client, _ = fresh.login()
+            discovery_calls = fresh.accounts.discovery_calls
             overview = client.get("/")
 
-            self.assertIn('action="/accounts/discover"', overview.text)
-            discovered = client.post(
-                "/accounts/discover",
-                data={"csrf_token": csrf},
-                headers={"Origin": ORIGIN},
-            )
+            self.assertIn('<a class="button" href="/accounts">Add accounts</a>', overview.text)
+            accounts = client.get("/accounts")
 
-            self.assertEqual(discovered.status_code, 200)
-            self.assertIn('<span class="label-badge label-badge--neutral">New</span>', discovered.text)
-            self.assertIn('<button type="submit">Save</button>', discovered.text)
-            self.assertEqual(discovered.text.count(">Cancel</a>"), 1)
-            self.assertNotIn("Import / Export", discovered.text)
-            self.assertIn("Choose a strategy", discovered.text)
-            self.assertNotIn(">Add</button>", discovered.text)
+            self.assertEqual(accounts.status_code, 200)
+            self.assertIn('href="/accounts/add">Add</a>', accounts.text)
+            self.assertEqual(fresh.accounts.discovery_calls, discovery_calls)
         finally:
             fresh.close()
 
@@ -1761,6 +1865,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertEqual(self.harness.state.list_work_items(limit=200), before)
 
     def test_account_removal_is_explicit_and_confirmed(self):
+        self.harness.close()
+        self.harness = DashboardHarness(zehnlabs_api_key="synthetic-key")
         client, csrf = self.harness.login()
         accounts = client.get("/accounts")
         self.assertNotIn("Store this Account", accounts.text)
@@ -1786,8 +1892,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(removed.status_code, 200)
         self.assertIn(f"Account {ACCOUNT_ID} removed.", removed.text)
-        self.assertIn('<button type="submit">Add</button>', removed.text)
-        self.assertNotIn('<button type="submit" disabled>Add</button>', removed.text)
+        self.assertIn('href="/accounts/add">Add</a>', removed.text)
+        self.assertNotIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            removed.text,
+        )
         self.assertEqual(self.harness.state.list_accounts(), [])
         self.assertEqual(self.harness.executor.broker_calls, 0)
 
@@ -1819,14 +1928,13 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
 
     def test_first_run_requires_only_adding_an_account(self):
-        fresh = DashboardHarness(include_account=False)
+        fresh = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
         try:
             client, csrf_token = fresh.login()
-            discovery = client.post(
-                "/accounts/discover",
-                data={"csrf_token": csrf_token},
-                headers={"Origin": ORIGIN},
-            )
+            discovery = client.get("/accounts/add")
             self.assertEqual(discovery.status_code, 200)
             self.assertIn("Choose a strategy", discovery.text)
             self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", discovery.text)
