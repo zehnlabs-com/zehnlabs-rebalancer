@@ -44,6 +44,9 @@ Accounts, Work Items, Runs, sessions, and login throttles live in SQLite. `accou
 - Missing Account data and missing prices fail the Run; never substitute zero or an invented price.
 - Preserve the fixed reserve outside Strategy capital and portfolio-wide whole-share optimization.
 - Place all sell market orders, wait, then place DAY limit buys in symbol order.
+- Sell completion uses a rolling five-minute inactivity deadline with no absolute cap; any increase in combined filled sell quantity resets it.
+- Validate each sell-status observation against the exact stored handle set and fail closed on missing, duplicate, unexpected, or contradictory evidence.
+- After all sells are confirmed filled, retain that evidence, refresh complete Account state from IBKR with the configured retries, and plan buys only from the refreshed cash and positions.
 - Read status only from stored order handles.
 - Preserve retry-once semantics and the Strategy-running Signal drop behavior.
 - Parent-generated Run IDs must be persisted before worker submission.

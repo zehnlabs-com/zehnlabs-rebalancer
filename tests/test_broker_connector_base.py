@@ -112,6 +112,37 @@ class ModelTests(unittest.TestCase):
         w = WorkingOrder("SPY", Side.BUY, 8, own=True)
         self.assertTrue(w.own)
 
+    def test_order_state_carries_optional_sell_diagnostics(self):
+        state = OrderState(
+            handle="order-1",
+            symbol="SPY",
+            side=Side.SELL,
+            quantity=10,
+            status=OrderStatus.WORKING,
+            filled_quantity=4,
+            remaining_quantity=6,
+            hold_reason="locate pending",
+            market_cap_price=601.25,
+        )
+
+        self.assertEqual(state.remaining_quantity, 6)
+        self.assertEqual(state.hold_reason, "locate pending")
+        self.assertEqual(state.market_cap_price, 601.25)
+
+    def test_order_state_sell_diagnostics_default_to_unknown(self):
+        state = OrderState(
+            handle="order-1",
+            symbol="SPY",
+            side=Side.SELL,
+            quantity=10,
+            status=OrderStatus.FILLED,
+            filled_quantity=10,
+        )
+
+        self.assertIsNone(state.remaining_quantity)
+        self.assertIsNone(state.hold_reason)
+        self.assertIsNone(state.market_cap_price)
+
 
 class _Concrete(BrokerConnection):
     supports_fractional = False

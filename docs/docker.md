@@ -20,6 +20,20 @@ Account configuration and management use the dashboard. Do not add bind mounts f
 
 The rebalancer image includes the whole-share solver. Rebuild that service when upgrading the planner and verify a paper Preview before submitting orders.
 
+## Notification configuration
+
+Overview reports user notifications as `Disabled` when they are off,
+`Misconfigured` when they are enabled without a nonblank channel, and
+`Configured` when both settings are present. It never displays
+`USER_NOTIFICATIONS_CHANNEL`, and `Configured` does not mean delivery was
+verified. After changing `USER_NOTIFICATIONS_ENABLED` or
+`USER_NOTIFICATIONS_CHANNEL` in `.env`, recreate the `rebalancer` container so
+the process receives the new environment:
+
+```bash
+docker compose up -d --no-deps --force-recreate rebalancer
+```
+
 ## Backups
 
 Stop `rebalancer` or use SQLite's online backup operation from a trusted maintenance environment; do not copy a live database file blindly. Back up `rebalancer_state` and `ib_settings` separately. Take both backups before application or Gateway upgrades and verify restores in paper mode.

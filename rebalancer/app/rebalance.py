@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import secrets
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, Optional, Sequence
+from typing import Awaitable, Callable, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from broker_connector_base import (
@@ -48,12 +50,14 @@ from .results import (
     AccountRunResult,
     BuyAcknowledgement,
     BuyOrderResult,
+    ExecutionStage,
     ExecutedOrder,
     FailureReason,
     INTERNAL_ERROR_MESSAGE,
     NoteOut,
     PriceEvidence,
     PlannedOrderOut,
+    RecordedAllocation,
     RecordedAccountState,
     RecordedPosition,
     RunMode,
@@ -88,13 +92,21 @@ class RunDeps:
     connection_factory: Callable[[AccountConfig], BrokerConnection]
     clock: MarketClock
     logger: logging.Logger
+    monotonic: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
 class _RunFailed(Exception):
-    def __init__(self, reason: FailureReason, message: str):
+    def __init__(
+        self,
+        reason: FailureReason,
+        message: str,
+        sell_evidence: Optional[list[ExecutedOrder]] = None,
+    ):
         super().__init__(message)
         self.reason = reason
         self.message = message
+        self.sell_evidence = sell_evidence
 
 
 def _note(level: str, text: str) -> NoteOut:
@@ -111,22 +123,104 @@ def _plans_out(orders: Sequence[PlannedOrder]) -> list[PlannedOrderOut]:
     ]
 
 
-async def _sell_fills(conn: BrokerConnection, handles: Sequence[str]) -> list[ExecutedOrder]:
-    if not handles:
-        return []
-    states = await conn.order_states(handles)
+def _sell_evidence(states: Sequence[OrderState]) -> list[ExecutedOrder]:
     return [
         ExecutedOrder(
-            symbol=s.symbol, side=s.side.value, quantity=s.quantity,
-            filled_quantity=s.filled_quantity, average_fill_price=s.average_fill_price,
-            status=s.status.value,
-            broker_status=s.broker_status or None,
-            broker_error_code=s.broker_error_code,
-            broker_error_message=s.broker_error_message,
+            symbol=state.symbol,
+            side=state.side.value,
+            quantity=state.quantity,
+            filled_quantity=state.filled_quantity,
+            average_fill_price=state.average_fill_price,
+            status=state.status.value,
+            broker_status=state.broker_status or None,
+            broker_error_code=state.broker_error_code,
+            broker_error_message=state.broker_error_message,
+            remaining_quantity=state.remaining_quantity,
+            hold_reason=state.hold_reason,
+            market_cap_price=state.market_cap_price,
         )
-        for s in states
-        if s.side == Side.SELL
+        for state in states
     ]
+
+
+def _validate_sell_states(
+    orders_and_handles: Sequence[tuple[PlannedOrder, str]],
+    states: Sequence[OrderState],
+) -> list[OrderState]:
+    expected = {handle: order for order, handle in orders_and_handles}
+    actual_handles = [state.handle for state in states]
+    if (
+        len(expected) != len(orders_and_handles)
+        or len(actual_handles) != len(set(actual_handles))
+        or set(actual_handles) != set(expected)
+    ):
+        raise _RunFailed(
+            FailureReason.ORDERS_FAILED,
+            "IBKR returned incomplete or inconsistent sell-order status.",
+        )
+
+    for state in states:
+        order = expected[state.handle]
+        quantities_are_valid = (
+            math.isfinite(state.quantity)
+            and math.isfinite(state.filled_quantity)
+            and state.quantity > 0
+            and state.filled_quantity >= 0
+            and state.filled_quantity <= state.quantity + EPS
+        )
+        matches_order = (
+            state.side == Side.SELL
+            and order.side == Side.SELL
+            and state.symbol == order.symbol
+            and abs(state.quantity - order.quantity) <= EPS
+        )
+        remaining_is_consistent = (
+            state.remaining_quantity is None
+            or (
+                math.isfinite(state.remaining_quantity)
+                and state.remaining_quantity >= 0
+                and state.remaining_quantity <= state.quantity + EPS
+                and abs(
+                    state.filled_quantity
+                    + state.remaining_quantity
+                    - state.quantity
+                ) <= EPS
+            )
+        )
+        status_is_consistent = (
+            state.status == OrderStatus.FILLED
+            and abs(state.filled_quantity - state.quantity) <= EPS
+            and (
+                state.remaining_quantity is None
+                or state.remaining_quantity <= EPS
+            )
+        ) or (
+            state.status != OrderStatus.FILLED
+            and state.filled_quantity < state.quantity - EPS
+        )
+        if (
+            not quantities_are_valid
+            or not matches_order
+            or not remaining_is_consistent
+            or not status_is_consistent
+        ):
+            raise _RunFailed(
+                FailureReason.ORDERS_FAILED,
+                "IBKR returned incomplete or inconsistent sell-order status.",
+            )
+    return list(states)
+
+
+async def _sell_fills(
+    conn: BrokerConnection,
+    orders_and_handles: Sequence[tuple[PlannedOrder, str]],
+) -> list[ExecutedOrder]:
+    if not orders_and_handles:
+        return []
+    states = await conn.order_states([
+        handle for _order, handle in orders_and_handles
+    ])
+    return _sell_evidence(_validate_sell_states(orders_and_handles, states))
 
 
 def _buy_result(
@@ -233,19 +327,39 @@ async def _wait_for_buy_acknowledgements(
     orders_and_handles: Sequence[tuple[PlannedOrder, str]],
     deps: RunDeps,
     deadline: float,
-) -> tuple[list[BuyOrderResult], Optional[FailureReason], Optional[str]]:
+) -> tuple[
+    list[BuyOrderResult],
+    Optional[FailureReason],
+    Optional[str],
+    bool,
+]:
     """Wait for one complete buy set under the caller's single deadline."""
     interval = deps.app_config.trading.order_status_check_interval_seconds
     loop = asyncio.get_running_loop()
     accepted_before_deadline: set[str] = set()
     while True:
-        states = await conn.order_states([handle for _order, handle in orders_and_handles])
+        try:
+            states = await conn.order_states([
+                handle for _order, handle in orders_and_handles
+            ])
+        except Exception:  # noqa: BLE001 - broker status must fail closed
+            return (
+                _current_buy_results(orders_and_handles, []),
+                FailureReason.ORDERS_FAILED,
+                "IBKR buy-order status became unavailable.",
+                False,
+            )
         results = _current_buy_results(orders_and_handles, states)
         if any(
             order.acknowledgement == BuyAcknowledgement.REJECTED
             for order in results
         ):
-            return results, FailureReason.ORDERS_FAILED, _buy_failure_message(results)
+            return (
+                results,
+                FailureReason.ORDERS_FAILED,
+                _buy_failure_message(results),
+                True,
+            )
         if loop.time() >= deadline:
             results = [
                 result
@@ -255,7 +369,12 @@ async def _wait_for_buy_acknowledgements(
                 )
                 for result, (_order, handle) in zip(results, orders_and_handles)
             ]
-            return results, FailureReason.ORDERS_TIMED_OUT, _buy_failure_message(results)
+            return (
+                results,
+                FailureReason.ORDERS_TIMED_OUT,
+                _buy_failure_message(results),
+                True,
+            )
         accepted_before_deadline.update(
             handle
             for result, (_order, handle) in zip(results, orders_and_handles)
@@ -265,7 +384,7 @@ async def _wait_for_buy_acknowledgements(
             order.acknowledgement == BuyAcknowledgement.ACCEPTED
             for order in results
         ):
-            return results, None, None
+            return results, None, None, True
         await asyncio.sleep(interval)
 
 
@@ -276,7 +395,8 @@ async def _incomplete_buy_placement_results(
     *,
     broker_error_code: Optional[int] = None,
     broker_error_message: Optional[str] = None,
-) -> list[BuyOrderResult]:
+    attempted_order_unknown: bool = False,
+) -> tuple[list[BuyOrderResult], bool]:
     """Snapshot placed buys and mark the unsent tail after placement stops."""
     try:
         states = await conn.order_states(
@@ -284,17 +404,24 @@ async def _incomplete_buy_placement_results(
         )
     except Exception:  # noqa: BLE001 - preserve the original placement failure
         states = []
+        evidence_complete = False
+    else:
+        evidence_complete = True
     results = _current_buy_results(orders_and_handles, states)
     for index, unplaced_order in enumerate(
         intended_orders[len(orders_and_handles):]
     ):
         results.append(_buy_result(
             unplaced_order,
-            BuyAcknowledgement.NOT_PLACED,
+            (
+                BuyAcknowledgement.NOT_ACKNOWLEDGED
+                if attempted_order_unknown and index == 0
+                else BuyAcknowledgement.NOT_PLACED
+            ),
             broker_error_code=broker_error_code if index == 0 else None,
             broker_error_message=broker_error_message if index == 0 else None,
         ))
-    return results
+    return results, evidence_complete and not attempted_order_unknown
 
 
 def _trimmed_symbols(plan: BuyPlan) -> list[str]:
@@ -302,38 +429,115 @@ def _trimmed_symbols(plan: BuyPlan) -> list[str]:
 
 
 async def _wait_for_orders(
-    conn: BrokerConnection, handles: Sequence[str], deps: RunDeps, logger: logging.Logger
-) -> None:
-    """PRD §8.5 WAIT-1..3. Raises `_RunFailed(ORDERS_FAILED/ORDERS_TIMED_OUT)`."""
+    conn: BrokerConnection,
+    orders_and_handles: Sequence[tuple[PlannedOrder, str]],
+    deps: RunDeps,
+    logger: logging.Logger,
+) -> list[ExecutedOrder]:
+    """Wait until every sell fills or the sell leg stops making progress."""
     cfg = deps.app_config.trading
     interval = cfg.order_status_check_interval_seconds
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + cfg.sell_order_timeout_seconds
+    handles = [handle for _order, handle in orders_and_handles]
+    inactivity_started_at = deps.monotonic()
+    high_water_filled = 0.0
+    highest_filled_by_handle: dict[str, float] = {}
     while True:
-        states = await conn.order_states(handles)
-        working = [s for s in states if s.status == OrderStatus.WORKING]
-        if not working:
-            bad = [s for s in states if s.status != OrderStatus.FILLED]
-            if bad:
-                listing = ", ".join(
-                    f"{s.side.value} {int(s.quantity)} {s.symbol}: {s.status.value}"
-                    for s in bad
-                )
-                raise _RunFailed(FailureReason.ORDERS_FAILED, listing)
-            return
-        if loop.time() >= deadline:
-            listing = ", ".join(
-                f"{s.side.value} {int(s.filled_quantity)} of {int(s.quantity)} {s.symbol}"
-                for s in working
+        try:
+            states = _validate_sell_states(
+                orders_and_handles,
+                await conn.order_states(handles),
             )
-            raise _RunFailed(FailureReason.ORDERS_TIMED_OUT, listing)
-        await asyncio.sleep(interval)
+        except _RunFailed:
+            raise
+        except Exception as exc:  # noqa: BLE001 - broker status must fail closed
+            logger.warning(
+                "sell-order status unavailable (%s)", type(exc).__name__
+            )
+            raise _RunFailed(
+                FailureReason.ORDERS_FAILED,
+                "IBKR sell-order status became unavailable.",
+            ) from None
+
+        terminal = [
+            state for state in states
+            if state.status in {OrderStatus.CANCELLED, OrderStatus.REJECTED}
+        ]
+        evidence = _sell_evidence(states)
+        if any(
+            state.filled_quantity + EPS
+            < highest_filled_by_handle.get(state.handle, 0.0)
+            for state in states
+        ):
+            raise _RunFailed(
+                FailureReason.ORDERS_FAILED,
+                "IBKR returned contradictory sell-order progress.",
+                sell_evidence=evidence,
+            )
+        highest_filled_by_handle.update(
+            (state.handle, state.filled_quantity) for state in states
+        )
+        if terminal:
+            listing = ", ".join(
+                f"{state.side.value} {int(state.quantity)} {state.symbol}: "
+                f"{state.status.value}"
+                for state in terminal
+            )
+            raise _RunFailed(
+                FailureReason.ORDERS_FAILED,
+                listing,
+                sell_evidence=evidence,
+            )
+        if all(state.status == OrderStatus.FILLED for state in states):
+            return evidence
+
+        combined_filled = sum(state.filled_quantity for state in states)
+        observed_at = deps.monotonic()
+        if combined_filled > high_water_filled + EPS:
+            high_water_filled = combined_filled
+            inactivity_started_at = observed_at
+        if (
+            observed_at - inactivity_started_at
+            >= cfg.sell_inactivity_timeout_seconds
+        ):
+            working = [
+                state for state in states
+                if state.status == OrderStatus.WORKING
+            ]
+            listing = ", ".join(
+                f"{state.side.value} {int(state.filled_quantity)} of "
+                f"{int(state.quantity)} {state.symbol}"
+                for state in working
+            )
+            raise _RunFailed(
+                FailureReason.ORDERS_TIMED_OUT,
+                listing,
+                sell_evidence=evidence,
+            )
+        await deps.sleep(interval)
+
+
+async def _refresh_post_sell_account_state(
+    conn: BrokerConnection,
+    deps: RunDeps,
+) -> AccountState:
+    retries = deps.app_config.trading.post_sell_account_refresh_max_retries
+    delay = (
+        deps.app_config.trading.post_sell_account_refresh_retry_delay_seconds
+    )
+    for attempt in range(retries + 1):
+        try:
+            return await conn.refresh_account_state()
+        except AccountDataError:
+            if attempt == retries:
+                raise
+            await deps.sleep(delay)
+    raise AssertionError("post-sell Account-state refresh loop did not return")
 
 
 def _subtract_sells(
     positions: Sequence[Position], fills: Sequence[ExecutedOrder]
 ) -> list[Position]:
-    """§8.1 step 14: subtract the filled sell quantities (never re-read from IBKR)."""
+    """Simulate post-sell positions for Preview; live runs use refreshed broker positions."""
     sold: dict[str, float] = {}
     for f in fills:
         if f.side == Side.SELL.value:
@@ -383,6 +587,8 @@ async def rebalance_account(
         source=source,
         started_at=started_at,
         replacement_set=account.replacement_set,
+        execution_stage=ExecutionStage.FETCHING_ALLOCATIONS,
+        final_order_evidence_complete=None,
     )
 
     result = AccountRunResult(
@@ -400,7 +606,8 @@ async def rebalance_account(
     planned_sells: list[PlannedOrderOut] = []
     planned_buys: list[PlannedOrderOut] = []
     conn: Optional[BrokerConnection] = None
-    sell_handles: list[str] = []
+    sell_orders_and_handles: list[tuple[PlannedOrder, str]] = []
+    sells_confirmed_filled = False
 
     def finish(
         outcome: RunOutcome,
@@ -445,12 +652,25 @@ async def rebalance_account(
         adapter.info(" ".join(parts))
         return result
 
+    def mark_final_evidence_incomplete() -> None:
+        record.final_order_evidence_complete = False
+        warning = "Final broker order evidence could not be collected."
+        if all(note.text != warning for note in notes):
+            notes.append(_note("warning", warning))
+
     async def fail(reason: FailureReason, message: str) -> AccountRunResult:
-        if conn is not None and sell_handles:
+        if (
+            conn is not None
+            and sell_orders_and_handles
+            and not sells_confirmed_filled
+        ):
             try:
-                executed[:] = await _sell_fills(conn, sell_handles)
+                executed[:] = await _sell_fills(conn, sell_orders_and_handles)
             except Exception:  # noqa: BLE001 - never raise out of fail()
-                executed[:] = executed
+                mark_final_evidence_incomplete()
+            else:
+                if record.final_order_evidence_complete is not False:
+                    record.final_order_evidence_complete = True
         return finish(RunOutcome.FAILED, reason=reason, error_message=message)
 
     try:
@@ -459,8 +679,13 @@ async def rebalance_account(
             raw_allocs: list[RawAllocation] = await deps.allocations.fetch(account.strategy_name)
         except AllocationsUnavailable as exc:
             return await fail(FailureReason.ALLOCATIONS_UNAVAILABLE, str(exc))
+        record.raw_allocations = [
+            RecordedAllocation(symbol=allocation.symbol, weight=allocation.weight)
+            for allocation in raw_allocs
+        ]
 
         # ---- 3. validate + scale + replacements --------------------------- #
+        record.execution_stage = ExecutionStage.VALIDATING_TARGETS
         try:
             targets: Targets = validate_and_scale(raw_allocs)
         except InvalidTargetsError as exc:
@@ -485,6 +710,7 @@ async def rebalance_account(
         record.targets = final_targets
 
         # ---- 4. market closed (live only, before any connection) ---------- #
+        record.execution_stage = ExecutionStage.CHECKING_MARKET
         if mode == "live" and not deps.clock.is_open(deps.clock.now()):
             return finish(RunOutcome.MARKET_CLOSED, error_message="The market was closed.")
 
@@ -492,11 +718,13 @@ async def rebalance_account(
         cfg = deps.app_config
         slippage = cfg.trading.buy_slippage_percent
         optimization_timeout = cfg.trading.optimization_timeout_seconds
+        record.execution_stage = ExecutionStage.CONNECTING_TO_BROKER
         conn = deps.connection_factory(account)
         async with conn:
                 # ---- 6. cancel own orders (live only) ---------------------- #
                 cancelled = 0
                 if mode == "live":
+                    record.execution_stage = ExecutionStage.CANCELLING_OWN_ORDERS
                     try:
                         cancelled = await conn.cancel_own_orders(
                             cfg.trading.cancel_confirm_timeout_seconds
@@ -509,6 +737,7 @@ async def rebalance_account(
                         ))
 
                 # ---- 7. working orders -------------------------------------- #
+                record.execution_stage = ExecutionStage.CHECKING_WORKING_ORDERS
                 working = await conn.working_orders()
                 foreign = [w for w in working if not w.own]
                 if foreign:
@@ -520,6 +749,7 @@ async def rebalance_account(
                     notes.append(_note("info", f"Foreign working orders: {listing}"))
 
                 # ---- 8. state0 ---------------------------------------------- #
+                record.execution_stage = ExecutionStage.READING_INITIAL_ACCOUNT_STATE
                 try:
                     state0 = (
                         await conn.refresh_account_state()
@@ -533,6 +763,7 @@ async def rebalance_account(
                              [(p.symbol, p.quantity) for p in state0.positions])
 
                 # ---- 9. quotes0 + marks -------------------------------------- #
+                record.execution_stage = ExecutionStage.READING_INITIAL_PRICES
                 needed0 = sorted(
                     set(final_targets) | {p.symbol for p in state0.positions}
                 )
@@ -560,6 +791,7 @@ async def rebalance_account(
                         ))
 
                 # ---- 10. fixed reserve + sell plan --------------------------- #
+                record.execution_stage = ExecutionStage.PLANNING_SELLS
                 V0 = state0.cash + sum(
                     p.quantity * marks[p.symbol] for p in state0.positions
                 )
@@ -625,6 +857,7 @@ async def rebalance_account(
                                        average_fill_price=None, status="FILLED")
                          for o in sell_plan.orders],
                     )
+                    record.execution_stage = ExecutionStage.PLANNING_BUYS
                     buy_plan = plan_buys(
                         pos_after,
                         final_targets,
@@ -654,16 +887,18 @@ async def rebalance_account(
 
                 # ---- 12. sell leg -------------------------------------------- #
                 if sell_plan.orders:
+                    record.execution_stage = ExecutionStage.CHECKING_MARKET
                     if not deps.clock.is_open(deps.clock.now()):
                         return await fail(FailureReason.MARKET_CLOSED_DURING_RUN,
                                           "The market closed while the run was in progress.")
                     try:
+                        record.execution_stage = ExecutionStage.SUBMITTING_SELLS
                         for order in sell_plan.orders:
                             handle = await conn.place(OrderRequest(
                                 order.symbol, order.side, order.quantity,
                                 order.limit_price, run_id,
                             ))
-                            sell_handles.append(handle)
+                            sell_orders_and_handles.append((order, handle))
                     except OrderPlacementError as exc:
                         if exc.code is not None:
                             notes.append(_note("warning", f"Broker error {exc.code}: {exc.message}"))
@@ -673,48 +908,46 @@ async def rebalance_account(
                             "unexpected sell order placement error (%s)",
                             type(exc).__name__,
                         )
+                        mark_final_evidence_incomplete()
                         return await fail(
                             FailureReason.ORDER_PLACEMENT_FAILED,
                             UNEXPECTED_ORDER_PLACEMENT_MESSAGE,
                         )
                     try:
-                        await _wait_for_orders(conn, sell_handles, deps, adapter)
+                        record.execution_stage = ExecutionStage.WAITING_FOR_SELLS
+                        executed[:] = await _wait_for_orders(
+                            conn, sell_orders_and_handles, deps, adapter
+                        )
+                        sells_confirmed_filled = True
+                        record.final_order_evidence_complete = True
                     except _RunFailed as rf:
+                        if rf.sell_evidence is not None:
+                            executed[:] = rf.sell_evidence
                         return await fail(rf.reason, rf.message)
 
-                # ---- 13. cash wait -------------------------------------------- #
-                sell_fills = await _sell_fills(conn, sell_handles)
-                gross = sum(
-                    f.filled_quantity * (f.average_fill_price or 0.0) for f in sell_fills
-                )
-                reported_cash = state0.cash
-                if gross > 0:
-                    loop = asyncio.get_running_loop()
-                    deadline = loop.time() + cfg.trading.cash_update_timeout_seconds
-                    target = state0.cash + 0.98 * gross
-                    while True:
-                        try:
-                            st = await conn.account_state()
-                        except AccountDataError as exc:
-                            return await fail(FailureReason.ACCOUNT_DATA_UNAVAILABLE, str(exc))
-                        reported_cash = st.cash
-                        if reported_cash >= target or loop.time() >= deadline:
-                            break
-                        await asyncio.sleep(1)
-                    if reported_cash < target:
-                        adapter.warning(
-                            "cash still %s after waiting; using reported value",
-                            f"{reported_cash:,.2f}",
+                # ---- 13. post-sell Account state ------------------------------ #
+                if sell_plan.orders:
+                    record.execution_stage = (
+                        ExecutionStage.REFRESHING_POST_SELL_ACCOUNT_STATE
+                    )
+                    try:
+                        post_sell_state = await _refresh_post_sell_account_state(
+                            conn, deps
                         )
-                cash_base = (
-                    min(reported_cash, state0.cash + gross) if sell_plan.orders else state0.cash
-                )
+                    except AccountDataError as exc:
+                        return await fail(
+                            FailureReason.ACCOUNT_DATA_UNAVAILABLE,
+                            str(exc),
+                        )
+                    cash_base = post_sell_state.cash
+                    positions_after = list(post_sell_state.positions)
+                else:
+                    cash_base = state0.cash
+                    positions_after = list(state0.positions)
                 record.cash_base = cash_base
 
-                # ---- 14. positions_after -------------------------------------- #
-                positions_after = _subtract_sells(state0.positions, sell_fills)
-
                 # ---- 15. quotes1 ---------------------------------------------- #
+                record.execution_stage = ExecutionStage.READING_BUY_PRICES
                 needed1 = sorted(set(final_targets) | {p.symbol for p in positions_after})
                 try:
                     q1 = await conn.quotes(needed1)
@@ -737,6 +970,7 @@ async def rebalance_account(
                         ))
 
                 # ---- 16. buy plan --------------------------------------------- #
+                record.execution_stage = ExecutionStage.PLANNING_BUYS
                 record.prices = _prices_record(q1, marks)
                 buy_plan = plan_buys(
                     positions_after,
@@ -769,11 +1003,13 @@ async def rebalance_account(
 
                 # ---- 17. buy leg ---------------------------------------------- #
                 if buy_plan.orders:
+                    record.execution_stage = ExecutionStage.CHECKING_MARKET
                     if not deps.clock.is_open(deps.clock.now()):
                         return await fail(FailureReason.MARKET_CLOSED_DURING_RUN,
                                           "The market closed while the run was in progress.")
                     orders_and_handles: list[tuple[PlannedOrder, str]] = []
                     try:
+                        record.execution_stage = ExecutionStage.SUBMITTING_BUYS
                         for order in buy_plan.orders:
                             handle = await conn.place(OrderRequest(
                                 order.symbol, order.side, order.quantity,
@@ -781,38 +1017,67 @@ async def rebalance_account(
                             ))
                             orders_and_handles.append((order, handle))
                     except OrderPlacementError as exc:
-                        buy_orders[:] = await _incomplete_buy_placement_results(
-                            conn,
-                            buy_plan.orders,
-                            orders_and_handles,
-                            broker_error_code=exc.code,
-                            broker_error_message=exc.message,
+                        buy_results, evidence_complete = (
+                            await _incomplete_buy_placement_results(
+                                conn,
+                                buy_plan.orders,
+                                orders_and_handles,
+                                broker_error_code=exc.code,
+                                broker_error_message=exc.message,
+                            )
                         )
+                        buy_orders[:] = buy_results
+                        if evidence_complete:
+                            record.final_order_evidence_complete = True
+                        else:
+                            mark_final_evidence_incomplete()
                         return await fail(FailureReason.ORDER_PLACEMENT_FAILED, str(exc))
                     except Exception as exc:  # noqa: BLE001 - any transport error = placement failure
                         adapter.error(
                             "unexpected buy order placement error (%s)",
                             type(exc).__name__,
                         )
-                        buy_orders[:] = await _incomplete_buy_placement_results(
-                            conn, buy_plan.orders, orders_and_handles
+                        buy_results, evidence_complete = (
+                            await _incomplete_buy_placement_results(
+                                conn,
+                                buy_plan.orders,
+                                orders_and_handles,
+                                attempted_order_unknown=True,
+                            )
                         )
+                        buy_orders[:] = buy_results
+                        if evidence_complete:
+                            record.final_order_evidence_complete = True
+                        else:
+                            mark_final_evidence_incomplete()
                         return await fail(
                             FailureReason.ORDER_PLACEMENT_FAILED,
                             UNEXPECTED_ORDER_PLACEMENT_MESSAGE,
                         )
+                    record.execution_stage = (
+                        ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS
+                    )
                     loop = asyncio.get_running_loop()
                     buy_deadline = loop.time() + cfg.trading.buy_order_timeout_seconds
-                    buy_orders[:], failure_reason, failure_message = (
+                    (
+                        buy_results,
+                        failure_reason,
+                        failure_message,
+                        evidence_complete,
+                    ) = (
                         await _wait_for_buy_acknowledgements(
                             conn, orders_and_handles, deps, buy_deadline
                         )
                     )
+                    buy_orders[:] = buy_results
+                    if evidence_complete:
+                        record.final_order_evidence_complete = True
+                    else:
+                        mark_final_evidence_incomplete()
                     if failure_reason is not None:
                         return await fail(failure_reason, failure_message or "Buy orders failed.")
 
                 # ---- 18. success ---------------------------------------------- #
-                executed[:] = await _sell_fills(conn, sell_handles)
                 estimated_cash_remaining = cash_base - cost
                 record.planned_sells = list(planned_sells)
                 record.planned_buys = list(planned_buys)

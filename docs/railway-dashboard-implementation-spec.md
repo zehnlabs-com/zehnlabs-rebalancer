@@ -182,7 +182,9 @@ Runs are normally inserted as `running`; the only permitted direct terminal inse
 
 Replace `AccountRunResult.record: dict` with an explicit, validated `RunRecord` model covering every field currently placed in that dictionary. `result_json` must be the lossless serialization of the complete typed result, not an independently assembled web payload.
 
-`RunRecord` must contain these typed fields: `run_id`, `account_id`, `strategy_name`, `mode`, `source`, `started_at`, `finished_at`, `outcome`, `failure_reason`, `error_message`, `raw_weights`, `scaled_weights`, `targets`, `replacement_set`, `state0`, `prices`, `V0`, `reserve`, `planned_sells`, `cash_base`, `V1`, `planned_buys`, `trimmed`, `executed`, `buy_orders`, `estimated_cash_remaining`, and `notes`. Add nested typed models for the recorded Account state, positions, per-symbol price evidence, sell fills, and buy acknowledgements. Live buy records retain the requested quantity, limit order details, acknowledgement result, broker status, and broker error details; they do not retain buy filled quantity or average fill price. Reuse the shared typed order and note models rather than defining duplicate shapes.
+`RunRecord` must contain these typed fields: `run_id`, `account_id`, `strategy_name`, `mode`, `source`, `started_at`, `finished_at`, `outcome`, `failure_reason`, `error_message`, `execution_stage`, `raw_allocations`, `final_order_evidence_complete`, `raw_weights`, `scaled_weights`, `targets`, `replacement_set`, `state0`, `prices`, `V0`, `reserve`, `planned_sells`, `cash_base`, `V1`, `planned_buys`, `trimmed`, `executed`, `buy_orders`, `estimated_cash_remaining`, and `notes`. Add nested typed models for raw allocations, the recorded Account state, positions, per-symbol price evidence, sell fills, and buy acknowledgements. Live buy records retain the requested quantity, limit order details, acknowledgement result, broker status, and broker error details; they do not retain buy filled quantity or average fill price. Sell records retain requested, filled, and broker-reported remaining quantity plus available hold reason, market-cap price, broker status, and broker error details. Reuse the shared typed order and note models rather than defining duplicate shapes. New diagnostic fields are optional/defaulted so retained historical JSON remains readable.
+
+After all required sells are confirmed filled, keep that sell snapshot and stop reading the completed sell handles. Explicitly refresh complete Account state from IBKR before buy planning. Make one initial request and up to five configurable retries with a configurable 30-second default delay. If no request returns valid cash and positions, fail before buys. The buy plan uses the refreshed cash and positions; average sell fill price remains optional display evidence and never supplies the buy budget.
 
 Replace the current source literal with a `RunSource` enum containing `signal`, `dashboard`, `initial`, `scheduled`, and `retry`. Replace the current mode literal with a `RunMode` enum containing the existing `preview` and `live` values. Add a separate `WorkAction` enum containing `preview` and `rebalance`. Use these enums in Work Items, Runs, `AccountRunResult`, notifications, filters, and persistence; do not translate back to the removed `manual` source.
 
@@ -334,7 +336,7 @@ Implement these HTML routes:
 | `GET` | `/login` | Login form and pre-authentication CSRF session. |
 | `POST` | `/login` | Authenticate the fixed `admin` user and rotate the session ID. |
 | `POST` | `/logout` | Revoke the current session. |
-| `GET` | `/` | Status page: mode, onboarding state, Gateway, Zehnlabs, Ably, pending work, and recent Runs. |
+| `GET` | `/` | Status page: mode, onboarding state, Gateway, Zehnlabs, Ably, notification configuration state, pending work, and recent Runs. |
 | `GET` | `/onboarding` | Redirect authenticated users to `/accounts`; retained only for old bookmarks. |
 | `POST` | `/onboarding/discover` | Compatibility alias for Account discovery; not linked by the dashboard. |
 | `POST` | `/onboarding/save` | Compatibility alias for Account saving; not linked by the dashboard. |
@@ -356,7 +358,7 @@ Implement these HTML routes:
 | `GET` | `/work/{work_id}` | Show action status, timing, safe error, and linked Run. |
 | `POST` | `/work/{work_id}/cancel` | Cancel a pending action. |
 | `GET` | `/runs` | Complete retained Run history, newest first. |
-| `GET` | `/runs/{run_id}` | Run outcome, planned/executed orders, notes, and safe errors. |
+| `GET` | `/runs/{run_id}` | Purely presented verdict, Account impact, next action, timing, broker activity, planned orders, notes, investigation evidence, and safe errors. |
 
 All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF; they must not change Accounts, Work Items, Runs, schedules, or broker state.
 
@@ -385,7 +387,7 @@ Account saves affect future signals and Work Items. Disabling, deleting, or chan
 
 New Accounts, changed Strategies, and re-enabled Accounts require fresh allocation-access validation. Disabling or removing an Account and changing only its Replacement Set must remain available during a Zehnlabs outage; unchanged Strategies are not revalidated for those safety-oriented mutations.
 
-Activity lists every pending or running Account action ahead of a bounded 200-item recent terminal history. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome. Run pages show the recorded trading mode, Preview/live type, and semantic outcome color rather than inheriting meaning from the deployment's current mode.
+Activity lists every pending or running Account action ahead of a bounded 200-item recent terminal history. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome. Run pages show the recorded trading mode, Preview/live type, semantic verdict, Account impact, required next action when one exists, timing, broker activity, planned orders, and progressive investigation evidence. A pure `StoredRun -> RunDetailView` interface owns those interpretations; templates do not reconstruct trading meaning. Missing evidence is rendered as unknown or unavailable, never as proof that no orders were placed or the Account was unchanged.
 
 A live-trading confirmation must name the Account, Strategy, Replacement Set, action, and execution time and require an unchecked acknowledgement that the action may place orders. It must not ask the user to log in a second time. Paper confirmations must still identify the action and timing but do not require the live acknowledgement.
 

@@ -14,6 +14,7 @@ from ..accounts import AccountConfig, AccountRegistry
 from ..market_clock import MarketClock
 from ..results import (
     AccountRunResult,
+    ExecutionStage,
     FailureReason,
     NoteOut,
     RunMode,
@@ -409,6 +410,7 @@ class WorkManager:
                     RunOutcome.FAILED,
                     reason=FailureReason.STRATEGY_BUSY,
                     error="The strategy was already running; this request did not reach the broker.",
+                    execution_stage=ExecutionStage.PRE_EXECUTION,
                 )
                 retry = self.prepare_retry_decision(result, exclude_work_id=item.work_id)
                 self.state.complete_busy_work(item.work_id, start, result, result.error_message or "")

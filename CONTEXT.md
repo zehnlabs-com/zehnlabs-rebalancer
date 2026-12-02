@@ -28,6 +28,8 @@ The Rebalancer turns a Strategy's target weights for one Account into whole-shar
 
 **Run record**: The typed investigation detail stored losslessly with the Run in SQLite for 30 days.
 
+**Execution stage**: The durable name of the operation a Run was attempting when it finished. Historical and interrupted Runs may have an unknown stage.
+
 **Weight**: A fraction of Strategy capital outside the fixed reserve.
 
 **Mark**: The holding valuation price from mid → last → close → bar close.

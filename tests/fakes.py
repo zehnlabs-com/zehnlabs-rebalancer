@@ -172,21 +172,29 @@ class FakeBrokerConnection(BrokerConnection):
     async def account_state(self) -> AccountState:
         self.account_state_calls += 1
         cash = self._state.cash
+        sold: dict[str, float] = {}
         for st in self._orders.values():
             if st.side == Side.SELL and st.status == OrderStatus.FILLED \
                     and st.average_fill_price is not None:
                 cash += st.filled_quantity * st.average_fill_price * self._cash_factor
+            if st.side == Side.SELL and st.status == OrderStatus.FILLED:
+                sold[st.symbol] = sold.get(st.symbol, 0.0) + st.filled_quantity
+        positions = tuple(
+            Position(position.symbol, remaining)
+            for position in self._state.positions
+            if (remaining := position.quantity - sold.get(position.symbol, 0.0)) > 1e-9
+        )
         return AccountState(
             account_id=self.account_id,
             cash=cash,
             net_liquidation=self._state.net_liquidation,
-            positions=self._state.positions,
+            positions=positions,
         )
 
     async def refresh_account_state(self) -> AccountState:
         self.refresh_account_state_calls += 1
         if self._refreshed_state is not None:
-            self._state = self._refreshed_state
+            return self._refreshed_state
         return await self.account_state()
 
     async def quotes(self, symbols: Collection[str]) -> dict[str, Quote]:
@@ -274,6 +282,7 @@ class FakeBrokerConnection(BrokerConnection):
             broker_status=broker_status,
             broker_error_code=error_code,
             broker_error_message=error_message,
+            remaining_quantity=max(order.quantity - filled, 0.0),
         )
         return handle
 

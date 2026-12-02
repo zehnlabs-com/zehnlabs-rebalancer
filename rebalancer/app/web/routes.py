@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from ..accounts import AccountConfig
 from ..application import RebalancerApplication
 from ..results import WorkAction
+from ..run_detail_presentation import build_run_detail_view
 from ..services.account_manager import ReadinessError
 from ..services.work_manager import UnknownAccountError
 from ..state.models import WorkSource
@@ -795,6 +796,11 @@ def build_router(
         run = application.get_run(run_id)
         if run is None:
             return HTMLResponse("Not found.", status_code=404)
-        return page(request, "run_detail.html", {"run": run}, session)
+        return page(
+            request,
+            "run_detail.html",
+            {"view": build_run_detail_view(run)},
+            session,
+        )
 
     return router

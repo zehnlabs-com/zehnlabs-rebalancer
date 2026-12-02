@@ -483,6 +483,57 @@ class OrderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.broker_error_code, 201)
         self.assertEqual(state.broker_error_message, "Order rejected")
 
+    async def test_order_state_preserves_sell_diagnostics(self):
+        fake = FakeIB()
+        conn = make_conn(fake, manage=True)
+        conn._contracts = {"SPY": NS(symbol="SPY")}
+        handle = await conn.place(OrderRequest("SPY", Side.SELL, 8, None, "r"))
+        trade = fake.trades[handle]
+        trade.orderStatus.remaining = 5
+        trade.orderStatus.whyHeld = "  locate pending  "
+        trade.orderStatus.mktCapPrice = 601.25
+
+        state = (await conn.order_states([handle]))[0]
+
+        self.assertEqual(state.remaining_quantity, 5)
+        self.assertEqual(state.hold_reason, "locate pending")
+        self.assertEqual(state.market_cap_price, 601.25)
+
+    async def test_order_state_normalizes_blank_and_invalid_sell_diagnostics(self):
+        fake = FakeIB()
+        conn = make_conn(fake, manage=True)
+        conn._contracts = {"SPY": NS(symbol="SPY")}
+        handle = await conn.place(OrderRequest("SPY", Side.SELL, 8, None, "r"))
+        trade = fake.trades[handle]
+
+        cases = (
+            (0, "", 0, 0.0, None, None),
+            ("bad", "   ", float("nan"), None, None, None),
+            (-1, None, float("inf"), None, None, None),
+        )
+        for (
+            remaining,
+            why_held,
+            market_cap_price,
+            expected_remaining,
+            expected_hold,
+            expected_price,
+        ) in cases:
+            with self.subTest(
+                remaining=remaining,
+                why_held=why_held,
+                market_cap_price=market_cap_price,
+            ):
+                trade.orderStatus.remaining = remaining
+                trade.orderStatus.whyHeld = why_held
+                trade.orderStatus.mktCapPrice = market_cap_price
+
+                state = (await conn.order_states([handle]))[0]
+
+                self.assertEqual(state.remaining_quantity, expected_remaining)
+                self.assertEqual(state.hold_reason, expected_hold)
+                self.assertEqual(state.market_cap_price, expected_price)
+
     async def test_working_orders_own_vs_foreign(self):
         fake = FakeIB()
         foreign = NS(contract=NS(symbol="QQQ"), order=_Order("BUY", 50, client_id=7),

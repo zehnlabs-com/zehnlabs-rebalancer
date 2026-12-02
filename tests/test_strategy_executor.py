@@ -14,6 +14,7 @@ import app.services.strategy_executor as executor_module
 from app.accounts import AccountConfig, AccountRegistry
 from app.results import (
     AccountRunResult,
+    ExecutionStage,
     FailureReason,
     RunMode,
     RunOutcome,
@@ -148,6 +149,67 @@ class StrategyExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored.status, RunStatus.TERMINAL)
         self.assertEqual(stored.result, batch.results[0])
 
+    async def test_parent_results_distinguish_known_stage_from_lost_worker_evidence(self):
+        start = self.executor.build_starts(
+            [ACCOUNT], RunMode.LIVE, RunSource.DASHBOARD
+        )[0]
+
+        pre_execution = self.executor.static_result(
+            start,
+            RunOutcome.FAILED,
+            reason=FailureReason.STRATEGY_BUSY,
+            error="Busy.",
+            execution_stage=ExecutionStage.PRE_EXECUTION,
+        )
+        lost_evidence = self.executor.static_result(
+            start,
+            RunOutcome.FAILED,
+            reason=FailureReason.WORKER_CRASHED,
+            error="Worker crashed.",
+        )
+
+        self.assertEqual(
+            pre_execution.record.execution_stage, ExecutionStage.PRE_EXECUTION
+        )
+        self.assertIsNone(lost_evidence.record.execution_stage)
+
+    async def test_parent_market_check_records_its_known_stage(self):
+        self.executor.clock.set_now(
+            datetime(2026, 11, 26, 8, 0, tzinfo=timezone.utc)
+        )
+
+        batch = await self.executor.execute(
+            ACCOUNT.strategy_name,
+            [ACCOUNT],
+            RunMode.LIVE,
+            RunSource.DASHBOARD,
+        )
+
+        self.assertEqual(batch.results[0].outcome, RunOutcome.MARKET_CLOSED)
+        self.assertEqual(
+            batch.results[0].record.execution_stage,
+            ExecutionStage.CHECKING_MARKET,
+        )
+        self.assertEqual(self.pool.submissions, [])
+
+    async def test_worker_start_failure_records_pre_execution_stage(self):
+        with patch.object(
+            executor_module,
+            "execute_strategy_batch",
+            side_effect=RuntimeError("synthetic worker start failure"),
+        ):
+            batch = await self.executor.execute(
+                ACCOUNT.strategy_name,
+                [ACCOUNT],
+                RunMode.PREVIEW,
+                RunSource.DASHBOARD,
+            )
+
+        self.assertEqual(
+            batch.results[0].record.execution_stage,
+            ExecutionStage.PRE_EXECUTION,
+        )
+
     async def test_state_failure_prevents_worker_submission_and_releases_gate(self):
         with patch.object(self.state, "start_runs", side_effect=StateError("synthetic")):
             with self.assertRaises(StateError):
@@ -280,6 +342,7 @@ class StrategyExecutorTests(unittest.IsolatedAsyncioTestCase):
             batch.results[0].failure_reason,
             FailureReason.INTERNAL_ERROR,
         )
+        self.assertIsNone(batch.results[0].record.execution_stage)
         output = "\n".join(captured.output)
         self.assertNotIn("worker returned an untyped result", output)
         self.assertIn("TypeError", output)

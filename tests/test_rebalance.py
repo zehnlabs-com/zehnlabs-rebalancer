@@ -6,6 +6,7 @@ import logging
 import sys
 import unittest
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,14 +19,17 @@ _sys.path.insert(0, str(REPO / "rebalancer"))
 
 from app_config import AppConfig  # noqa: E402
 from broker_connector_base import (  # noqa: E402
+    AccountDataError,
     AccountState,
     NoPriceError,
+    OrderState,
+    OrderStatus,
     Position,
     Quote,
     Side,
     WorkingOrder,
 )
-from rebalance_calculator import OptimizationError  # noqa: E402
+from rebalance_calculator import OptimizationError, plan_buys  # noqa: E402
 
 from app.accounts import AccountConfig  # noqa: E402
 from app.allocations import AllocationsUnavailable  # noqa: E402
@@ -36,6 +40,7 @@ from app.rebalance import (  # noqa: E402
 )
 from app.results import (  # noqa: E402
     BuyAcknowledgement,
+    ExecutionStage,
     INTERNAL_ERROR_MESSAGE,
     FailureReason,
     RunMode,
@@ -95,18 +100,19 @@ def cfg(reserve_percent=0.25) -> AppConfig:
             "minimum_cash_reserve_percent": reserve_percent,
             "buy_slippage_percent": 0.5,
             "optimization_timeout_seconds": 10.0,
-            "sell_order_timeout_seconds": 10,
+            "sell_inactivity_timeout_seconds": 10,
             "buy_order_timeout_seconds": 1,
             "order_status_check_interval_seconds": 0.1,
             "cancel_confirm_timeout_seconds": 1,
-            "cash_update_timeout_seconds": 0,
+            "post_sell_account_refresh_max_retries": 5,
+            "post_sell_account_refresh_retry_delay_seconds": 30,
         }
     )
     # speed up the never-fill timeout test without weakening production validation
     return c.model_copy(
         update={
             "trading": c.trading.model_copy(update={
-                "sell_order_timeout_seconds": 0,
+                "sell_inactivity_timeout_seconds": 0,
             })
         }
     )
@@ -121,7 +127,18 @@ def with_buy_timeout(seconds: float) -> AppConfig:
     })
 
 
-def make_deps(conn, clock, allocs=None, app_config=None):
+def with_sell_timer(timeout_seconds: float, interval_seconds: float) -> AppConfig:
+    config = cfg()
+    return config.model_copy(update={
+        "trading": config.trading.model_copy(update={
+            "sell_inactivity_timeout_seconds": timeout_seconds,
+            "order_status_check_interval_seconds": interval_seconds,
+        })
+    })
+
+
+def make_deps(conn, clock, allocs=None, app_config=None, timer=None):
+    timer = timer or DeterministicTimer()
     return RunDeps(
         app_config=app_config or cfg(),
         settings=SimpleNamespace(trading_mode="paper", ib_port=None),
@@ -129,11 +146,82 @@ def make_deps(conn, clock, allocs=None, app_config=None):
         connection_factory=lambda account: conn,
         clock=clock,
         logger=logging.getLogger("test_rebalance"),
+        monotonic=timer.monotonic,
+        sleep=timer.sleep,
     )
 
 
 def open_clock(hour=10):
     return FakeClock(datetime(2026, 11, 20, hour, 0))
+
+
+class DeterministicTimer:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def sell_observation(
+    fills: list[float],
+    statuses: list[OrderStatus] | None = None,
+):
+    def observe(conn, handles):
+        observed = []
+        for index, handle in enumerate(handles):
+            current = conn._orders[handle]
+            status = statuses[index] if statuses is not None else (
+                OrderStatus.FILLED
+                if fills[index] >= current.quantity
+                else OrderStatus.WORKING
+            )
+            observed.append(replace(
+                current,
+                status=status,
+                filled_quantity=fills[index],
+                remaining_quantity=max(current.quantity - fills[index], 0.0),
+                broker_status={
+                    OrderStatus.FILLED: "Filled",
+                    OrderStatus.CANCELLED: "Cancelled",
+                    OrderStatus.REJECTED: "Inactive",
+                    OrderStatus.WORKING: "Submitted",
+                }[status],
+            ))
+        return observed
+
+    return observe
+
+
+class ScriptedSellBroker(FakeBrokerConnection):
+    def __init__(self, *args, sell_observations=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.sell_observations = list(sell_observations)
+        self.events: list[tuple] = []
+
+    async def place(self, order):
+        handle = await super().place(order)
+        self.events.append(("place", order.side, order.symbol))
+        return handle
+
+    async def order_states(self, handles):
+        if handles and all(self._orders[handle].side == Side.SELL for handle in handles):
+            self.events.append(("sell_status", tuple(handles)))
+            if self.sell_observations:
+                observation = self.sell_observations.pop(0)
+                if isinstance(observation, Exception):
+                    raise observation
+                states = observation(self, tuple(handles))
+                for state in states:
+                    if state.handle in self._orders:
+                        self._orders[state.handle] = state
+                return states
+        return await super().order_states(handles)
 
 
 @contextmanager
@@ -172,6 +260,11 @@ class HappyPathTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(result.value_end, 104026.45, places=2)
         self.assertEqual([o.symbol for o in result.planned_sells], ["XLE"])
         self.assertEqual(len(result.planned_buys), 3)
+        self.assertEqual(
+            result.record.execution_stage,
+            ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS,
+        )
+        self.assertTrue(result.record.final_order_evidence_complete)
 
 
 class WorkerLoggingTests(unittest.IsolatedAsyncioTestCase):
@@ -376,6 +469,7 @@ class OptimizedExecutionShapeTests(unittest.IsolatedAsyncioTestCase):
             [("A", Side.SELL)],
         )
         self.assertEqual(result.planned_buys, [])
+        self.assertEqual(result.record.execution_stage, ExecutionStage.PLANNING_BUYS)
 
     async def test_missing_required_optimizer_price_is_a_pricing_failure(self):
         conn = FakeBrokerConnection(state=self.state, quotes=self.quotes)
@@ -548,6 +642,7 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, RunOutcome.MARKET_CLOSED)
         self.assertEqual(result.error_message, "The market was closed.")
         self.assertEqual(conn.connects, 0)
+        self.assertEqual(result.record.execution_stage, ExecutionStage.CHECKING_MARKET)
 
     async def test_foreign_order_stops_before_orders(self):
         conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=FILLS,
@@ -621,7 +716,353 @@ class OrderFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tlt.acknowledgement, "not_acknowledged")
 
 
+class ProgressAwareSellTests(unittest.IsolatedAsyncioTestCase):
+    def single_sell_connection(self, observations):
+        fills = dict(FILLS)
+        fills["XLE"] = ("never", None)
+        return ScriptedSellBroker(
+            state=STATE,
+            quotes=QUOTES,
+            fill=fills,
+            sell_observations=observations,
+        )
+
+    def multiple_sell_connection(self, observations):
+        state = AccountState(
+            account_id=ACCOUNT.account_id,
+            cash=0.0,
+            net_liquidation=200.0,
+            positions=(Position("A", 10), Position("B", 10)),
+        )
+        quotes = {
+            symbol: Quote(symbol, bid=10.0, ask=10.0)
+            for symbol in ("A", "B", "C")
+        }
+        allocations = FakeAllocations({ACCOUNT.strategy_name: {"C": 1.0}})
+        connection = ScriptedSellBroker(
+            state=state,
+            quotes=quotes,
+            fill={"A": ("never", None), "B": ("never", None), "C": ("fill", 10.0)},
+            sell_observations=observations,
+        )
+        return connection, allocations
+
+    async def test_sell_progress_can_continue_beyond_five_total_minutes(self):
+        timer = DeterministicTimer()
+        connection = self.single_sell_connection([
+            sell_observation([10]),
+            sell_observation([20]),
+            sell_observation([30]),
+            sell_observation([100]),
+        ])
+
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(
+                connection,
+                open_clock(),
+                app_config=with_sell_timer(300, 240),
+                timer=timer,
+            ),
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+        self.assertEqual(timer.now, 720)
+        self.assertEqual(result.executed[0].filled_quantity, 100)
+
+    async def test_five_minutes_without_progress_times_out_with_final_evidence(self):
+        timer = DeterministicTimer()
+
+        def stalled_with_diagnostics(connection, handles):
+            state = sell_observation([10])(connection, handles)[0]
+            return [replace(
+                state,
+                hold_reason="locate pending",
+                market_cap_price=84.75,
+            )]
+
+        connection = self.single_sell_connection([
+            stalled_with_diagnostics,
+            stalled_with_diagnostics,
+        ])
+
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(
+                connection,
+                open_clock(),
+                app_config=with_sell_timer(300, 300),
+                timer=timer,
+            ),
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.FAILED)
+        self.assertEqual(result.failure_reason, FailureReason.ORDERS_TIMED_OUT)
+        self.assertEqual(result.record.execution_stage, ExecutionStage.WAITING_FOR_SELLS)
+        self.assertTrue(result.record.final_order_evidence_complete)
+        self.assertEqual(timer.sleeps, [300])
+        self.assertEqual(connection.cancel_calls, 1)
+        self.assertFalse(any(order.side == Side.BUY for order in connection.placed))
+        sell = result.executed[0]
+        self.assertEqual(sell.filled_quantity, 10)
+        self.assertEqual(sell.remaining_quantity, 90)
+        self.assertEqual(sell.hold_reason, "locate pending")
+        self.assertEqual(sell.market_cap_price, 84.75)
+
+    async def test_progress_by_either_sell_resets_one_leg_deadline(self):
+        timer = DeterministicTimer()
+        connection, allocations = self.multiple_sell_connection([
+            sell_observation([1, 0]),
+            sell_observation([1, 1]),
+            sell_observation([2, 1]),
+            sell_observation([10, 10]),
+        ])
+
+        def tracked_plan_buys(*args, **kwargs):
+            self.assertTrue(all(
+                state.status == OrderStatus.FILLED
+                for state in connection._orders.values()
+                if state.side == Side.SELL
+            ))
+            connection.events.append(("plan_buys",))
+            return plan_buys(*args, **kwargs)
+
+        with patch("app.rebalance.plan_buys", side_effect=tracked_plan_buys):
+            result = await rebalance_account(
+                ACCOUNT,
+                "live",
+                "signal",
+                make_deps(
+                    connection,
+                    open_clock(),
+                    allocs=allocations,
+                    app_config=with_sell_timer(300, 240),
+                    timer=timer,
+                ),
+            )
+
+        self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+        self.assertEqual(timer.now, 720)
+        first_poll = next(
+            index for index, event in enumerate(connection.events)
+            if event[0] == "sell_status"
+        )
+        sell_placements = [
+            index for index, event in enumerate(connection.events)
+            if event[0] == "place" and event[1] == Side.SELL
+        ]
+        buy_plan = connection.events.index(("plan_buys",))
+        polls_before_buy_plan = [
+            event for event in connection.events[:buy_plan]
+            if event[0] == "sell_status"
+        ]
+        self.assertEqual(len(sell_placements), 2)
+        self.assertLess(max(sell_placements), first_poll)
+        self.assertEqual(len(polls_before_buy_plan), 4)
+        self.assertEqual(
+            len([event for event in connection.events if event[0] == "sell_status"]),
+            4,
+        )
+
+    async def test_terminal_incomplete_sell_fails_immediately(self):
+        for terminal in (OrderStatus.CANCELLED, OrderStatus.REJECTED):
+            with self.subTest(terminal=terminal):
+                timer = DeterministicTimer()
+                connection, allocations = self.multiple_sell_connection([
+                    sell_observation(
+                        [1, 0],
+                        statuses=[terminal, OrderStatus.WORKING],
+                    ),
+                ])
+
+                result = await rebalance_account(
+                    ACCOUNT,
+                    "live",
+                    "signal",
+                    make_deps(
+                        connection,
+                        open_clock(),
+                        allocs=allocations,
+                        app_config=with_sell_timer(300, 60),
+                        timer=timer,
+                    ),
+                )
+
+                self.assertEqual(result.failure_reason, FailureReason.ORDERS_FAILED)
+                self.assertEqual(timer.sleeps, [])
+                self.assertFalse(any(
+                    order.side == Side.BUY for order in connection.placed
+                ))
+
+    async def test_filled_quantity_regression_fails_closed(self):
+        timer = DeterministicTimer()
+        connection, allocations = self.multiple_sell_connection([
+            sell_observation([5, 0]),
+            sell_observation([4, 1]),
+        ])
+
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(
+                connection,
+                open_clock(),
+                allocs=allocations,
+                app_config=with_sell_timer(300, 60),
+                timer=timer,
+            ),
+        )
+
+        self.assertEqual(result.failure_reason, FailureReason.ORDERS_FAILED)
+        self.assertEqual(timer.sleeps, [60])
+        self.assertFalse(any(
+            order.side == Side.BUY for order in connection.placed
+        ))
+
+    async def test_invalid_sell_observation_fails_closed(self):
+        def missing(_connection, _handles):
+            return []
+
+        def duplicate(connection, handles):
+            state = sell_observation([0])(connection, handles)[0]
+            return [state, state]
+
+        def unexpected(connection, handles):
+            state = sell_observation([0])(connection, handles)[0]
+            return [replace(state, handle="unexpected")]
+
+        def mismatched(connection, handles):
+            state = sell_observation([0])(connection, handles)[0]
+            return [replace(state, symbol="WRONG")]
+
+        def contradictory(connection, handles):
+            state = sell_observation(
+                [99], statuses=[OrderStatus.FILLED]
+            )(connection, handles)[0]
+            return [state]
+
+        for name, observation in (
+            ("missing", missing),
+            ("duplicate", duplicate),
+            ("unexpected", unexpected),
+            ("mismatched", mismatched),
+            ("contradictory", contradictory),
+            ("unavailable", RuntimeError("synthetic-secret")),
+        ):
+            with self.subTest(name=name):
+                timer = DeterministicTimer()
+                connection = self.single_sell_connection([observation])
+
+                result = await rebalance_account(
+                    ACCOUNT,
+                    "live",
+                    "signal",
+                    make_deps(
+                        connection,
+                        open_clock(),
+                        app_config=with_sell_timer(300, 60),
+                        timer=timer,
+                    ),
+                )
+
+                self.assertEqual(result.failure_reason, FailureReason.ORDERS_FAILED)
+                self.assertNotIn("synthetic-secret", result.model_dump_json())
+                self.assertEqual(timer.sleeps, [])
+                self.assertFalse(any(
+                    order.side == Side.BUY for order in connection.placed
+                ))
+
+    async def test_final_evidence_failure_preserves_original_failure(self):
+        timer = DeterministicTimer()
+        connection = self.single_sell_connection([
+            sell_observation([5], statuses=[OrderStatus.REJECTED]),
+            RuntimeError("synthetic-secret"),
+        ])
+
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(
+                connection,
+                open_clock(),
+                app_config=with_sell_timer(300, 60),
+                timer=timer,
+            ),
+        )
+
+        self.assertEqual(result.failure_reason, FailureReason.ORDERS_FAILED)
+        self.assertNotIn("synthetic-secret", result.model_dump_json())
+        self.assertFalse(result.record.final_order_evidence_complete)
+        self.assertEqual(result.executed[0].status, OrderStatus.REJECTED)
+        self.assertTrue(any(
+            note.level == "warning" and "evidence" in note.text.lower()
+            for note in result.notes
+        ))
+
+
 class BuyAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
+    async def test_buy_status_unavailable_fails_closed_with_incomplete_evidence(self):
+        conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=FILLS)
+        original_order_states = conn.order_states
+
+        async def unavailable_for_buys(handles):
+            if handles and all(conn._orders[handle].side == Side.BUY for handle in handles):
+                raise RuntimeError("synthetic-secret")
+            return await original_order_states(handles)
+
+        conn.order_states = unavailable_for_buys
+
+        result = await rebalance_account(
+            ACCOUNT, "live", "signal", make_deps(conn, open_clock())
+        )
+
+        self.assertEqual(result.failure_reason, FailureReason.ORDERS_FAILED)
+        self.assertNotEqual(result.failure_reason, FailureReason.INTERNAL_ERROR)
+        self.assertNotIn("synthetic-secret", result.model_dump_json())
+        self.assertFalse(result.record.final_order_evidence_complete)
+        self.assertTrue(any(
+            note.level == "warning" and "evidence" in note.text.lower()
+            for note in result.notes
+        ))
+
+    async def test_buy_placement_failure_keeps_reason_when_status_is_unavailable(self):
+        fills = dict(FILLS)
+        fills["GLD"] = ("submitted", (0.0, None))
+        fills["SPY"] = ("placement_error", (201, "Broker rejected the buy"))
+        conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=fills)
+        original_order_states = conn.order_states
+
+        async def unavailable_for_buys(handles):
+            if handles and all(conn._orders[handle].side == Side.BUY for handle in handles):
+                raise RuntimeError("synthetic-secret")
+            return await original_order_states(handles)
+
+        conn.order_states = unavailable_for_buys
+
+        result = await rebalance_account(
+            ACCOUNT, "live", "signal", make_deps(conn, open_clock())
+        )
+
+        self.assertEqual(result.failure_reason, FailureReason.ORDER_PLACEMENT_FAILED)
+        self.assertEqual(result.error_message, "Broker rejected the buy")
+        self.assertNotIn("synthetic-secret", result.model_dump_json())
+        self.assertFalse(result.record.final_order_evidence_complete)
+        by_symbol = {order.symbol: order for order in result.buy_orders}
+        self.assertEqual(
+            by_symbol["GLD"].acknowledgement,
+            BuyAcknowledgement.NOT_ACKNOWLEDGED,
+        )
+        self.assertEqual(
+            by_symbol["SPY"].acknowledgement,
+            BuyAcknowledgement.NOT_PLACED,
+        )
+
     async def test_accepted_broker_states_finish_without_waiting_for_fills(self):
         for kind in ("pre_submitted", "submitted", "fill"):
             with self.subTest(kind=kind):
@@ -645,7 +1086,7 @@ class BuyAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
                     {BuyAcknowledgement.ACCEPTED},
                 )
                 self.assertEqual(conn.cancel_calls, 1)
-                self.assertEqual(conn.refresh_account_state_calls, 0)
+                self.assertEqual(conn.refresh_account_state_calls, 1)
 
     async def test_pending_blank_and_unknown_states_fail_after_batch_deadline(self):
         for kind in ("api_pending", "pending_submit", "pending_cancel", "blank", "unknown"):
@@ -834,12 +1275,125 @@ class BuyAcknowledgementTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CashTests(unittest.IsolatedAsyncioTestCase):
-    async def test_cash_lag_uses_lower_number(self):
-        conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=FILLS, cash_factor=0.0)
-        result = await rebalance_account(ACCOUNT, "live", "signal", make_deps(conn, open_clock()))
+    async def test_live_buy_plan_uses_fresh_post_sell_cash_and_positions(self):
+        initial_state = AccountState(
+            account_id=ACCOUNT.account_id,
+            cash=0.0,
+            net_liquidation=1_000.0,
+            positions=(Position("A", 1), Position("B", 90)),
+        )
+        post_sell_state = AccountState(
+            account_id=ACCOUNT.account_id,
+            cash=123.0,
+            net_liquidation=1_023.0,
+            positions=(Position("B", 90),),
+        )
+        quotes = {
+            "A": Quote("A", bid=100.0, ask=100.0),
+            "B": Quote("B", bid=10.0, ask=10.0),
+        }
+        allocations = FakeAllocations({
+            ACCOUNT.strategy_name: {"A": 0.06, "B": 0.94},
+        })
+        conn = FakeBrokerConnection(
+            state=initial_state,
+            refreshed_state=post_sell_state,
+            quotes=quotes,
+            fill={"A": ("fill", 80.0), "B": ("fill", 10.0)},
+        )
+        original_order_states = conn.order_states
+        sell_status_reads = 0
+
+        async def order_states_without_sell_average(handles):
+            nonlocal sell_status_reads
+            states = await original_order_states(handles)
+            if states and all(state.side == Side.SELL for state in states):
+                sell_status_reads += 1
+                return [replace(state, average_fill_price=None) for state in states]
+            return states
+
+        conn.order_states = order_states_without_sell_average
+        observed_buy_inputs = []
+
+        def tracked_plan_buys(positions, targets, prices, cash, *args, **kwargs):
+            observed_buy_inputs.append((tuple(positions), cash))
+            return plan_buys(positions, targets, prices, cash, *args, **kwargs)
+
+        with patch("app.rebalance.plan_buys", side_effect=tracked_plan_buys):
+            result = await rebalance_account(
+                ACCOUNT,
+                "live",
+                "signal",
+                make_deps(conn, open_clock(), allocs=allocations),
+            )
+
         self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
-        # reported cash stayed at 2500 (sells invisible); state0.cash + gross = 10995
-        self.assertEqual(result.record.cash_base, 2500.0)
+        self.assertEqual(conn.refresh_account_state_calls, 1)
+        self.assertEqual(observed_buy_inputs, [((Position("B", 90),), 123.0)])
+        self.assertEqual(result.record.cash_base, 123.0)
+        self.assertIsNone(result.executed[0].average_fill_price)
+        self.assertEqual(sell_status_reads, 1)
+
+    async def test_post_sell_account_refresh_retries_five_times_then_succeeds(self):
+        conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=FILLS)
+        original_refresh = conn.refresh_account_state
+        attempts = 0
+
+        async def refresh_account_state():
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 5:
+                raise AccountDataError("Fresh account state unavailable.")
+            return await original_refresh()
+
+        conn.refresh_account_state = refresh_account_state
+        timer = DeterministicTimer()
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(conn, open_clock(), timer=timer),
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.SUCCEEDED)
+        self.assertEqual(attempts, 6)
+        self.assertEqual(timer.sleeps, [30, 30, 30, 30, 30])
+        self.assertTrue(any(order.side == Side.BUY for order in conn.placed))
+
+    async def test_post_sell_account_refresh_exhaustion_fails_before_buys(self):
+        conn = ScriptedSellBroker(state=STATE, quotes=QUOTES, fill=FILLS)
+        attempts = 0
+
+        async def refresh_account_state():
+            nonlocal attempts
+            attempts += 1
+            raise AccountDataError("Fresh account state unavailable.")
+
+        conn.refresh_account_state = refresh_account_state
+        timer = DeterministicTimer()
+        result = await rebalance_account(
+            ACCOUNT,
+            "live",
+            "signal",
+            make_deps(conn, open_clock(), timer=timer),
+        )
+
+        self.assertEqual(result.outcome, RunOutcome.FAILED)
+        self.assertEqual(
+            result.failure_reason,
+            FailureReason.ACCOUNT_DATA_UNAVAILABLE,
+        )
+        self.assertEqual(
+            result.record.execution_stage,
+            ExecutionStage.REFRESHING_POST_SELL_ACCOUNT_STATE,
+        )
+        self.assertEqual(attempts, 6)
+        self.assertEqual(timer.sleeps, [30, 30, 30, 30, 30])
+        self.assertFalse(any(order.side == Side.BUY for order in conn.placed))
+        self.assertEqual(
+            len([event for event in conn.events if event[0] == "sell_status"]),
+            1,
+        )
 
 
 class PlacementErrorSanitizationTests(unittest.IsolatedAsyncioTestCase):
@@ -860,6 +1414,12 @@ class PlacementErrorSanitizationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.failure_reason, FailureReason.ORDER_PLACEMENT_FAILED)
         self.assertEqual(result.error_message, UNEXPECTED_ORDER_PLACEMENT_MESSAGE)
+        self.assertFalse(result.record.final_order_evidence_complete)
+        if fail_on == Side.BUY:
+            self.assertTrue(any(
+                order.acknowledgement == BuyAcknowledgement.NOT_ACKNOWLEDGED
+                for order in result.buy_orders
+            ))
         self.assertNotIn("synthetic-secret", result.model_dump_json())
         self.assertNotIn("synthetic-secret", "\n".join(captured.output))
 
@@ -886,7 +1446,9 @@ class InternalErrorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.failure_reason, FailureReason.TARGETS_INVALID)
         self.assertEqual(result.error_message, "Strategy contains an invalid symbol.")
-        self.assertNotIn(secret, result.model_dump_json())
+        self.assertEqual(result.record.execution_stage, ExecutionStage.VALIDATING_TARGETS)
+        self.assertEqual(result.record.raw_allocations[0].symbol, secret)
+        self.assertNotIn(secret, result.error_message)
         self.assertNotIn(secret, "\n".join(captured.output))
 
     async def test_non_string_allocation_symbol_is_a_target_validation_failure(self):
@@ -902,6 +1464,7 @@ class InternalErrorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.failure_reason, FailureReason.TARGETS_INVALID)
         self.assertEqual(result.error_message, "Strategy contains an invalid symbol.")
+        self.assertEqual(result.record.raw_allocations[0].symbol, 123)
 
     async def test_expected_allocation_failure_remains_specific(self):
         conn = FakeBrokerConnection(state=STATE, quotes=QUOTES, fill=FILLS)
@@ -919,6 +1482,12 @@ class InternalErrorTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(result.failure_reason, FailureReason.ALLOCATIONS_UNAVAILABLE)
+        self.assertEqual(
+            result.record.execution_stage,
+            ExecutionStage.FETCHING_ALLOCATIONS,
+        )
+        self.assertIsNone(result.record.raw_allocations)
+        self.assertIsNone(result.record.final_order_evidence_complete)
         self.assertEqual(
             result.error_message,
             "Allocations are temporarily unavailable.",

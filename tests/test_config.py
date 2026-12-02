@@ -28,11 +28,16 @@ class DefaultConfigurationTests(unittest.TestCase):
         self.assertEqual(config.trading.minimum_cash_reserve_percent, 0.25)
         self.assertEqual(config.trading.buy_slippage_percent, 0.5)
         self.assertEqual(config.trading.optimization_timeout_seconds, 10.0)
-        self.assertEqual(config.trading.sell_order_timeout_seconds, 300)
+        self.assertEqual(config.trading.sell_inactivity_timeout_seconds, 300)
+        self.assertFalse(hasattr(config.trading, "sell_order_timeout_seconds"))
         self.assertEqual(config.trading.buy_order_timeout_seconds, 30)
         self.assertEqual(config.trading.order_status_check_interval_seconds, 2.0)
         self.assertEqual(config.trading.cancel_confirm_timeout_seconds, 30)
-        self.assertEqual(config.trading.cash_update_timeout_seconds, 30)
+        self.assertEqual(config.trading.post_sell_account_refresh_max_retries, 5)
+        self.assertEqual(
+            config.trading.post_sell_account_refresh_retry_delay_seconds,
+            30,
+        )
         self.assertEqual(config.service.error_recovery_delay_seconds, 5.0)
         self.assertEqual(config.scheduler.market_open_time, "09:35")
         self.assertEqual(config.executor.max_workers, 32)
@@ -47,6 +52,12 @@ class DefaultConfigurationTests(unittest.TestCase):
             AppConfig(scheduler={"scheduled_file_path": "removed.json"})
         with self.assertRaises(ValidationError):
             AppConfig(trading={"minimum_cash_reserve_percent": 99})
+        with self.assertRaises(ValidationError):
+            AppConfig(trading={"post_sell_account_refresh_max_retries": -1})
+        with self.assertRaises(ValidationError):
+            AppConfig(
+                trading={"post_sell_account_refresh_retry_delay_seconds": -1}
+            )
 
     def test_file_loader_and_global_getter_are_removed(self):
         import app_config

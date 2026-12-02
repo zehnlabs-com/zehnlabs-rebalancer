@@ -20,6 +20,14 @@ release artifact. Development continues through feature branches and `main`; a p
 The first dashboard/SQLite release should be `4.0.0`. It replaces the v3 file-based operating
 interface and is therefore a major, breaking release rather than another build of `3.0.0`.
 
+Overview reports notification configuration without revealing
+`USER_NOTIFICATIONS_CHANNEL`: `Disabled` means notifications are off,
+`Misconfigured` means they are enabled without a nonblank channel, and
+`Configured` means only that both settings are present. It does not verify
+delivery. Railway variable changes are staged; changing either notification
+variable requires deploying the staged `rebalancer` change before the running
+container and Overview reflect it.
+
 **Status: not yet published.** The isolated VPS paper pilot passed on November 27, 2026. The GHCR
 release workflow, Railway reference project, Railway template, clean template deployment, Railway
 backup/restore drill, and README button still have to be completed in the order below.

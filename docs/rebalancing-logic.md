@@ -11,10 +11,10 @@ This document summarizes the current execution contract. The Railway/dashboard i
 5. Read fresh Account cash, NetLiquidation, positions, and quotes. Missing values or prices fail closed.
 6. Calculate `V0`, the fixed reserve, and a portfolio-wide sell plan. A live value mismatch above 2% stops before orders.
 7. Preview simulates sell proceeds, plans buys, records both plans, and places no orders.
-8. Live execution submits market sells in symbol order and waits for all required sells to fill.
-9. Read conservative post-sell cash, use remaining positions and fresh quotes, and plan buys with the same reserve.
+8. Live execution submits market sells in symbol order and waits for all required sells to fill. One five-minute inactivity deadline covers the sell leg and resets whenever the combined filled quantity reaches a new high. There is no absolute duration cap while fills progress. Missing, duplicate, unexpected, contradictory, or terminal-incomplete sell evidence fails closed and blocks buy planning.
+9. After all sells are confirmed filled, retain that final sell evidence and stop reading the completed sell handles. Explicitly refresh complete Account state from IBKR, using one initial request plus up to five retries 30 seconds apart. If every request fails, stop before buys. Use the refreshed cash and positions with fresh quotes to plan buys under the same reserve; average sell fill price is display-only.
 10. Submit DAY limit buys in symbol order and wait on one Batch deadline for every intended buy to reach `PreSubmitted`, `Submitted`, or `Filled`. Accepted buys are not required to fill before the Run finishes, and an incomplete submission leaves accepted buys working.
-11. On success, record estimated remaining cash after all buys fill at their limit prices. Return one typed `AccountRunResult`; the parent stores its complete typed record losslessly and finishes any linked Work Item.
+11. On success, record estimated remaining cash after all buys fill at their limit prices. Return one typed `AccountRunResult`; the parent stores its complete typed record losslessly, including execution stage and final-evidence completeness, and finishes any linked Work Item.
 
 ## Durable work
 

@@ -77,8 +77,9 @@ class TradingConfig(BaseModel):
         default=10.0, ge=0.1, le=60.0,
         description="Time limit passed to each portfolio optimization solve",
     )
-    sell_order_timeout_seconds: int = Field(
-        default=300, ge=10, le=3600, description="Sell-order completion timeout"
+    sell_inactivity_timeout_seconds: int = Field(
+        default=300, ge=10, le=3600,
+        description="Maximum time without additional sell fills",
     )
     buy_order_timeout_seconds: int = Field(
         default=30, ge=1, le=300,
@@ -90,8 +91,13 @@ class TradingConfig(BaseModel):
     cancel_confirm_timeout_seconds: int = Field(
         default=30, ge=1, le=300, description="Timeout confirming own-order cancels"
     )
-    cash_update_timeout_seconds: int = Field(
-        default=30, ge=0, le=300, description="Timeout waiting for cash to update after fills"
+    post_sell_account_refresh_max_retries: int = Field(
+        default=5, ge=0, le=30,
+        description="Retries after the initial post-sell Account-state refresh",
+    )
+    post_sell_account_refresh_retry_delay_seconds: float = Field(
+        default=30, ge=0, le=300,
+        description="Wait between post-sell Account-state refresh attempts",
     )
 
 

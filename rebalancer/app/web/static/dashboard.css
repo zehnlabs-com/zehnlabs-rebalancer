@@ -241,6 +241,12 @@ p:last-child, ul:last-child, ol:last-child, dl:last-child { margin-bottom: 0; }
   color: var(--muted);
 }
 
+.status-badge[data-status="misconfigured"] {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
 .page-shell {
   width: min(100% - 2rem, var(--content-width));
   min-height: calc(100vh - 9rem);
@@ -500,7 +506,7 @@ button:not(.quiet-button):disabled:hover {
 
 .metric-card__meta { display: block; margin-top: 0.25rem; color: var(--muted-light); font-size: 0.78rem; }
 
-.readiness-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.readiness-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 
 .readiness-card {
   padding: 1.1rem;
@@ -821,6 +827,14 @@ fieldset.account-card {
 .order-list li:last-child { border-bottom: 0; }
 .order-list__symbol { font-weight: 750; }
 .order-list__meta { color: var(--muted); font-size: 0.86rem; text-align: right; }
+
+.order-list li.order-list__item--diagnostic {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.order-list__item--diagnostic .order-list__meta { text-align: left; }
 
 .confirmation-shell {
   display: grid;

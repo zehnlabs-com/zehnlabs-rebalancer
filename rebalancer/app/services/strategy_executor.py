@@ -20,6 +20,7 @@ from ..market_clock import MarketClock
 from ..rebalance import new_run_id
 from ..results import (
     AccountRunResult,
+    ExecutionStage,
     FailureReason,
     RunMode,
     RunOutcome,
@@ -197,6 +198,7 @@ class StrategyExecutor:
                     start,
                     RunOutcome.MARKET_CLOSED,
                     error="The market was closed.",
+                    execution_stage=ExecutionStage.CHECKING_MARKET,
                 )
                 for start in starts
             ]
@@ -247,6 +249,7 @@ class StrategyExecutor:
                     RunOutcome.FAILED,
                     reason=FailureReason.INTERNAL_ERROR,
                     error="The worker could not be started for this request.",
+                    execution_stage=ExecutionStage.PRE_EXECUTION,
                 )
                 for start in starts
             ]
@@ -284,6 +287,7 @@ class StrategyExecutor:
         *,
         reason: Optional[FailureReason] = None,
         error: Optional[str] = None,
+        execution_stage: Optional[ExecutionStage] = None,
     ) -> AccountRunResult:
         now = utc_now_text(self.clock.now())
         record = RunRecord(
@@ -297,6 +301,7 @@ class StrategyExecutor:
             outcome=outcome,
             failure_reason=reason,
             error_message=error,
+            execution_stage=execution_stage,
             replacement_set=start.account.replacement_set,
         )
         return AccountRunResult(

@@ -14,6 +14,7 @@ from app_config import AppConfig
 from app.accounts import AccountConfig, AccountRegistry
 from app.results import (
     AccountRunResult,
+    ExecutionStage,
     FailureReason,
     RunMode,
     RunOutcome,
@@ -83,7 +84,9 @@ class FakeExecutor:
             for account in accounts
         ]
 
-    def static_result(self, start, outcome, *, reason=None, error=None):
+    def static_result(
+        self, start, outcome, *, reason=None, error=None, execution_stage=None
+    ):
         now = utc_now_text(self.clock.now())
         record = RunRecord(
             run_id=start.run_id,
@@ -96,6 +99,7 @@ class FakeExecutor:
             outcome=outcome,
             failure_reason=reason,
             error_message=error,
+            execution_stage=execution_stage,
         )
         return AccountRunResult(
             run_id=start.run_id,
@@ -306,6 +310,9 @@ class WorkManagerTests(unittest.IsolatedAsyncioTestCase):
         run = self.state.get_run(item.run_id)
         self.assertEqual(item.status, WorkStatus.COMPLETED)
         self.assertEqual(run.failure_reason, FailureReason.STRATEGY_BUSY)
+        self.assertEqual(
+            run.result.record.execution_stage, ExecutionStage.PRE_EXECUTION
+        )
         self.assertEqual(self.executor.retry_dispositions[-1], RetryDisposition.NOT_CREATED)
         self.assertEqual(self.executor.submissions, [])
         self.assertEqual(self.executor.release_calls, [])

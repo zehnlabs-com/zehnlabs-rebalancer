@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
@@ -34,6 +35,19 @@ from .state.models import (
 from .state.sqlite import SQLiteState
 
 
+class NotificationState(StrEnum):
+    DISABLED = "disabled"
+    MISCONFIGURED = "misconfigured"
+    CONFIGURED = "configured"
+
+
+class NotificationReadiness(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: NotificationState
+    message: str
+
+
 class ReadinessStatus(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -47,6 +61,7 @@ class ReadinessStatus(BaseModel):
     zehnlabs_message: str
     ably_state: ReadinessState
     ably_message: str
+    notifications: NotificationReadiness
     degraded_error: Optional[str] = None
 
 
@@ -143,6 +158,25 @@ class RebalancerApplication:
                 state=ReadinessState.UNVERIFIED,
                 message="Strategy signal connectivity has not been verified.",
             )
+        if not self.settings.user_notifications_enabled:
+            notifications = NotificationReadiness(
+                state=NotificationState.DISABLED,
+                message="Notifications are disabled.",
+            )
+        elif not self.settings.user_notifications_channel.strip():
+            notifications = NotificationReadiness(
+                state=NotificationState.MISCONFIGURED,
+                message=(
+                    "Notifications are enabled, but no notification channel is configured."
+                ),
+            )
+        else:
+            notifications = NotificationReadiness(
+                state=NotificationState.CONFIGURED,
+                message=(
+                    "Notifications are configured. Delivery has not been verified."
+                ),
+            )
         return DashboardStatus(
             trading_mode=self.settings.trading_mode,
             onboarded=self._onboarded(),
@@ -160,6 +194,7 @@ class RebalancerApplication:
                 zehnlabs_message=zehnlabs.message,
                 ably_state=ably.state,
                 ably_message=ably.message,
+                notifications=notifications,
                 degraded_error=self.accounts.degraded_error or subscriber_error,
             ),
             critical_storage_error=self.executor.critical_storage_error,

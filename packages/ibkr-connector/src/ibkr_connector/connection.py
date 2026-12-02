@@ -43,6 +43,25 @@ def _price(value: Any) -> Optional[float]:
     return value
 
 
+def _nonnegative_number(value: Any) -> Optional[float]:
+    """A finite number >= 0, preserving a broker-reported zero."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def _nonblank_text(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
 def _parse_money(value: Any, tag: str) -> float:
     try:
         amount = float(value)
@@ -379,6 +398,15 @@ class IBKRConnection(BrokerConnection):
                 broker_status=raw or "",
                 broker_error_code=error_code,
                 broker_error_message=error_message,
+                remaining_quantity=_nonnegative_number(
+                    getattr(trade.orderStatus, "remaining", None)
+                ),
+                hold_reason=_nonblank_text(
+                    getattr(trade.orderStatus, "whyHeld", None)
+                ),
+                market_cap_price=_price(
+                    getattr(trade.orderStatus, "mktCapPrice", None)
+                ),
             ))
         return result
 

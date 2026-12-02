@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -9,8 +10,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.accounts import AccountConfig
+from app.run_detail_presentation import build_run_detail_view
 from app.results import (
     AccountRunResult,
+    ExecutionStage,
+    ExecutedOrder,
+    RecordedAllocation,
     RunMode,
     RunOutcome,
     RunRecord,
@@ -53,6 +58,21 @@ def result(run_id: str, account: AccountConfig = PAPER) -> AccountRunResult:
         started_at="2026-11-26T15:00:00.000000Z",
         finished_at="2026-11-26T15:00:01.000000Z",
         outcome=RunOutcome.PREVIEWED,
+        execution_stage=ExecutionStage.PLANNING_BUYS,
+        raw_allocations=[RecordedAllocation(symbol="SPY", weight=1.0)],
+        final_order_evidence_complete=True,
+        executed=[
+            ExecutedOrder(
+                symbol="OLD",
+                side="SELL",
+                quantity=2,
+                filled_quantity=1,
+                remaining_quantity=1,
+                hold_reason="synthetic hold",
+                market_cap_price=10.25,
+                status="WORKING",
+            )
+        ],
         estimated_cash_remaining=123.45,
         raw_weights={"SPY": 1.0},
         scaled_weights={"SPY": 1.0},
@@ -429,12 +449,59 @@ class SQLiteStateTests(unittest.TestCase):
         stored = self.state.get_run(start.run_id)
         self.assertEqual(stored.result, final)
         self.assertEqual(stored.estimated_cash_remaining, 123.45)
+        detail = build_run_detail_view(stored)
+        self.assertEqual(detail.timing.duration, "1s")
+        self.assertTrue(any(
+            item.label == "Execution stage" and item.value == "planning buys"
+            for section in detail.investigation
+            for item in section.items
+        ))
         self.assertEqual(self.state.get_work_item(item.work_id).status, WorkStatus.COMPLETED)
         receipt = self.state.get_work_submission(item.submission_id)
         self.assertEqual(receipt.items[0].run, stored)
         self.assertTrue(receipt.items[0].history_retained)
         with self.assertRaises(StateError):
             self.state.finish_run(final)
+
+    def test_historical_result_json_without_diagnostic_fields_still_loads(self):
+        start = self.start("historical-run")
+        self.state.start_runs([start])
+        historical = result(start.run_id)
+        payload = historical.model_dump(mode="json")
+        payload["record"].pop("execution_stage")
+        payload["record"].pop("raw_allocations")
+        payload["record"].pop("final_order_evidence_complete")
+        payload["executed"] = [dict(payload["record"]["executed"][0])]
+        for order_collection in (payload["record"]["executed"], payload["executed"]):
+            for order in order_collection:
+                order.pop("remaining_quantity")
+                order.pop("hold_reason")
+                order.pop("market_cap_price")
+        with closing(sqlite3.connect(self.path)) as connection:
+            connection.execute(
+                """UPDATE runs SET status = 'terminal', outcome = 'PREVIEWED',
+                          started_at = ?, finished_at = ?, result_json = ?
+                     WHERE run_id = ?""",
+                (
+                    historical.record.started_at,
+                    historical.record.finished_at,
+                    json.dumps(payload),
+                    start.run_id,
+                ),
+            )
+            connection.commit()
+
+        stored = self.state.get_run(start.run_id)
+
+        self.assertIsNone(stored.result.record.execution_stage)
+        self.assertIsNone(stored.result.record.raw_allocations)
+        self.assertIsNone(stored.result.record.final_order_evidence_complete)
+        self.assertIsNone(stored.result.record.executed[0].remaining_quantity)
+        self.assertIsNone(stored.result.record.executed[0].hold_reason)
+        self.assertIsNone(stored.result.record.executed[0].market_cap_price)
+        self.assertIsNone(stored.result.executed[0].remaining_quantity)
+        self.assertIsNone(stored.result.executed[0].hold_reason)
+        self.assertIsNone(stored.result.executed[0].market_cap_price)
 
     def test_retry_candidate_query_never_reuses_running_work(self):
         item = self.work("running-rebalance", WorkAction.REBALANCE)

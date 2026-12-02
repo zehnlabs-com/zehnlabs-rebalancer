@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 INTERNAL_ERROR_MESSAGE = "An unexpected internal error occurred."
@@ -40,6 +40,28 @@ class RunOutcome(StrEnum):
     FAILED = "FAILED"
     MARKET_CLOSED = "MARKET_CLOSED"
     PREVIEWED = "PREVIEWED"
+
+
+class ExecutionStage(StrEnum):
+    """The operation being attempted when a run reached its durable outcome."""
+
+    PRE_EXECUTION = "pre_execution"
+    FETCHING_ALLOCATIONS = "fetching_allocations"
+    VALIDATING_TARGETS = "validating_targets"
+    CHECKING_MARKET = "checking_market"
+    CONNECTING_TO_BROKER = "connecting_to_broker"
+    CANCELLING_OWN_ORDERS = "cancelling_own_orders"
+    CHECKING_WORKING_ORDERS = "checking_working_orders"
+    READING_INITIAL_ACCOUNT_STATE = "reading_initial_account_state"
+    READING_INITIAL_PRICES = "reading_initial_prices"
+    PLANNING_SELLS = "planning_sells"
+    SUBMITTING_SELLS = "submitting_sells"
+    WAITING_FOR_SELLS = "waiting_for_sells"
+    REFRESHING_POST_SELL_ACCOUNT_STATE = "refreshing_post_sell_account_state"
+    READING_BUY_PRICES = "reading_buy_prices"
+    PLANNING_BUYS = "planning_buys"
+    SUBMITTING_BUYS = "submitting_buys"
+    WAITING_FOR_BUY_ACKNOWLEDGEMENTS = "waiting_for_buy_acknowledgements"
 
 
 class FailureReason(StrEnum):
@@ -78,6 +100,9 @@ class ExecutedOrder(_ValueModel):
     broker_status: Optional[str] = None
     broker_error_code: Optional[int] = None
     broker_error_message: Optional[str] = None
+    remaining_quantity: Optional[float] = None
+    hold_reason: Optional[str] = None
+    market_cap_price: Optional[float] = None
 
 
 class BuyOrderResult(_ValueModel):
@@ -107,6 +132,13 @@ class NoteOut(_ValueModel):
 class RecordedPosition(_ValueModel):
     symbol: str
     quantity: float
+
+
+class RecordedAllocation(_ValueModel):
+    """One allocation exactly as returned by the Strategy allocations client."""
+
+    symbol: JsonValue = None
+    weight: JsonValue = None
 
 
 class RecordedAccountState(_ValueModel):
@@ -140,6 +172,9 @@ class RunRecord(_ValueModel):
     outcome: Optional[RunOutcome] = None
     failure_reason: Optional[FailureReason] = None
     error_message: Optional[str] = None
+    execution_stage: Optional[ExecutionStage] = None
+    raw_allocations: Optional[list[RecordedAllocation]] = None
+    final_order_evidence_complete: Optional[bool] = None
     raw_weights: Optional[dict[str, float]] = None
     scaled_weights: Optional[dict[str, float]] = None
     targets: Optional[dict[str, float]] = None

@@ -22,9 +22,11 @@ from app.results import (
     AccountRunResult,
     BuyAcknowledgement,
     BuyOrderResult,
+    ExecutionStage,
     ExecutedOrder,
     FailureReason,
     NoteOut,
+    RecordedAllocation,
     RunMode,
     RunOutcome,
     RunRecord,
@@ -226,6 +228,7 @@ class FakeExecutor:
         *,
         reason: FailureReason | None = None,
         error: str | None = None,
+        execution_stage: ExecutionStage | None = None,
     ) -> AccountRunResult:
         finished_at = utc_now_text(datetime.now(timezone.utc))
         record = RunRecord(
@@ -239,6 +242,7 @@ class FakeExecutor:
             outcome=outcome,
             failure_reason=reason,
             error_message=error,
+            execution_stage=execution_stage,
         )
         return AccountRunResult(
             run_id=start.run_id,
@@ -292,6 +296,8 @@ class DashboardHarness:
         include_account: bool = True,
         market_open: bool = True,
         railway_environment_id: str = "",
+        user_notifications_enabled: bool = False,
+        user_notifications_channel: str = "",
     ):
         self.temp = tempfile.TemporaryDirectory()
         self.state = SQLiteState(Path(self.temp.name) / "state.db")
@@ -300,6 +306,8 @@ class DashboardHarness:
             trading_mode=trading_mode,
             dashboard_admin_password=PASSWORD,
             railway_environment_id=railway_environment_id,
+            user_notifications_enabled=user_notifications_enabled,
+            user_notifications_channel=user_notifications_channel,
         )
         self.account = AccountConfig(
             account_id=ACCOUNT_ID,
@@ -519,6 +527,47 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("degraded", response.text)
         self.assertNotIn("upstream-secret", response.text)
         self.assertNotIn("SELECT *", response.text)
+
+    def test_notification_readiness_reports_configuration_without_exposing_channel(self):
+        secret_channel = "private-notification-topic-7c9f"
+        scenarios = (
+            (
+                False,
+                secret_channel,
+                "Disabled",
+                "Notifications are disabled.",
+            ),
+            (
+                True,
+                "   ",
+                "Misconfigured",
+                "Notifications are enabled, but no notification channel is configured.",
+            ),
+            (
+                True,
+                secret_channel,
+                "Configured",
+                "Notifications are configured. Delivery has not been verified.",
+            ),
+        )
+
+        for enabled, channel, state, message in scenarios:
+            with self.subTest(state=state):
+                harness = DashboardHarness(
+                    user_notifications_enabled=enabled,
+                    user_notifications_channel=channel,
+                )
+                try:
+                    client, _ = harness.login()
+                    response = client.get("/")
+
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn("Notifications", response.text)
+                    self.assertIn(state, response.text)
+                    self.assertIn(message, response.text)
+                    self.assertNotIn(secret_channel, response.text)
+                finally:
+                    harness.close()
 
     def test_get_routes_do_not_mutate_domain_state_or_call_broker(self):
         preview = self.harness.application.submit_work(
@@ -880,6 +929,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             average_fill_price=10.0,
             status="FILLED",
             broker_status="Filled",
+            remaining_quantity=0,
         )
         accepted_buy = BuyOrderResult(
             symbol="BBB",
@@ -897,6 +947,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             started_at=requested,
             finished_at=requested,
             outcome=RunOutcome.SUCCEEDED,
+            execution_stage=ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS,
+            final_order_evidence_complete=True,
             executed=[sell],
             buy_orders=[accepted_buy],
             estimated_cash_remaining=42.25,
@@ -952,6 +1004,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             outcome=RunOutcome.FAILED,
             failure_reason=FailureReason.ORDERS_FAILED,
             error_message="One or more buy orders were not accepted.",
+            execution_stage=ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS,
+            final_order_evidence_complete=True,
             buy_orders=[rejected_buy],
             notes=failure_notes,
         )
@@ -977,28 +1031,145 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         failed = client.get(f"/runs/{failed_start.run_id}")
 
         self.assertIn(
-            "Required sells filled and your broker accepted all required buys.",
+            "Required sells filled and IBKR accepted every required buy.",
             success.text,
         )
         self.assertIn("Buy submissions", success.text)
         self.assertIn("BUY 3 requested", success.text)
         self.assertIn("LIMIT @ 12.34", success.text)
-        self.assertIn("broker status Submitted", success.text)
+        self.assertIn("Broker status Submitted", success.text)
         self.assertNotIn("BUY 3 filled", success.text)
         self.assertNotIn("avg 12.34", success.text)
         self.assertIn("Estimated cash after all buys fill at their limit prices", success.text)
         self.assertIn("42.25", success.text)
 
         self.assertIn(
-            "Your broker did not accept all orders and currently the account may not be in the desired state.",
+            "Required order state failed validation",
             failed.text,
         )
-        self.assertIn("broker error 201", failed.text)
+        self.assertIn("0 accepted", failed.text)
+        self.assertIn("1 rejected", failed.text)
+        self.assertIn("Broker error 201", failed.text)
         self.assertIn("Broker error 201: Order rejected.", failed.text)
         self.assertIn(
             "This rebalance attempt will not be automatically retried.", failed.text
         )
         self.assertNotIn("Estimated cash after all buys fill", failed.text)
+
+    def test_run_detail_truthfully_handles_stage_interruption_and_html_escaping(self):
+        requested = utc_now_text(self.harness.clock.now())
+
+        def persist_failure(
+            run_id: str,
+            reason: FailureReason,
+            stage: ExecutionStage,
+            *,
+            executed: list[ExecutedOrder] | None = None,
+            raw_allocations: list[RecordedAllocation] | None = None,
+        ) -> None:
+            start = RunStart(
+                run_id=run_id,
+                batch_id=f"{run_id}-batch",
+                account=self.harness.account,
+                trading_mode=self.harness.settings.trading_mode,
+                run_mode=RunMode.LIVE,
+                source=RunSource.DASHBOARD,
+                requested_at=requested,
+            )
+            sell_results = list(executed or [])
+            record = RunRecord(
+                run_id=run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.LIVE,
+                source=RunSource.DASHBOARD,
+                started_at=requested,
+                finished_at=requested,
+                outcome=RunOutcome.FAILED,
+                failure_reason=reason,
+                error_message="Stored <safe> detail",
+                execution_stage=stage,
+                raw_allocations=raw_allocations,
+                final_order_evidence_complete=True,
+                executed=sell_results,
+            )
+            self.harness.state.start_runs([start])
+            self.harness.state.finish_run(
+                AccountRunResult(
+                    run_id=run_id,
+                    account_id=ACCOUNT_ID,
+                    strategy_name=self.harness.account.strategy_name,
+                    mode=RunMode.LIVE,
+                    source=RunSource.DASHBOARD,
+                    outcome=RunOutcome.FAILED,
+                    failure_reason=reason,
+                    error_message=record.error_message,
+                    executed=sell_results,
+                    record=record,
+                )
+            )
+
+        persist_failure(
+            "pretrade-failure-presentation",
+            FailureReason.TARGETS_INVALID,
+            ExecutionStage.VALIDATING_TARGETS,
+            raw_allocations=[
+                RecordedAllocation(symbol="<script>alert(1)</script>", weight=1)
+            ],
+        )
+        persist_failure(
+            "post-sell-failure-presentation",
+            FailureReason.PRICING_FAILED,
+            ExecutionStage.READING_BUY_PRICES,
+            executed=[
+                ExecutedOrder(
+                    symbol="AAA",
+                    side="SELL",
+                    quantity=2,
+                    filled_quantity=2,
+                    remaining_quantity=0,
+                    status="FILLED",
+                    broker_status="Filled",
+                )
+            ],
+        )
+        interrupted_start = RunStart(
+            run_id="interrupted-presentation",
+            batch_id="interrupted-presentation-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_runs([interrupted_start])
+        self.harness.state.recover_interrupted(self.harness.clock.now())
+
+        client, _ = self.harness.login()
+        pretrade = client.get("/runs/pretrade-failure-presentation")
+        post_sell = client.get("/runs/post-sell-failure-presentation")
+        interrupted = client.get("/runs/interrupted-presentation")
+
+        self.assertIn(
+            "This run submitted no new orders and did not change the account.",
+            pretrade.text,
+        )
+        self.assertIn("Stored &lt;safe&gt; detail", pretrade.text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", pretrade.text)
+        self.assertNotIn("<script>alert(1)</script>", pretrade.text)
+        self.assertIn(
+            "Required sells completed and changed the account; buy submission did not begin.",
+            post_sell.text,
+        )
+        self.assertIn(
+            "The process stopped before a durable result was recorded.",
+            interrupted.text,
+        )
+        self.assertIn("Broker impact is unknown.", interrupted.text)
+        self.assertIn(
+            "Inspect IBKR open orders and positions before starting another rebalance.",
+            interrupted.text,
+        )
 
     def test_preview_and_rebalance_dispatch_sequentially_in_priority_order(self):
         self.harness.application.submit_work(
