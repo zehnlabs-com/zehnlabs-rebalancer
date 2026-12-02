@@ -296,9 +296,12 @@ later tests use that same manifest.
    `${{secret(32)}}` function is not available in this manually assembled project.
 6. Deploy both services and approve IBKR authentication when prompted.
 7. Retrieve the configured dashboard password from Railway, log in as `admin`, add the paper
-   Accounts, choose their Strategies, and verify allocation access.
-8. Run Previews and paper rebalances covering materially different Strategies and holdings. Inspect
-   both the dashboard evidence and IBKR paper orders.
+   Accounts, choose their Strategies, and verify allocation access. When Add is disabled, check
+   that its explanation is visible in a right-aligned row above the Account list.
+8. Run Previews and paper rebalances covering materially different Strategies and holdings. Open the
+   Run results from Activity, use **Refresh** if the Run is in progress, and compare the per-symbol
+   broker evidence in **Sells** and **Buys** with IBKR paper orders. Follow the Account number and
+   confirm that its card heading is visible.
 9. Redeploy and restart the services. Confirm SQLite state and Gateway settings survive, unfinished
    work is handled as documented, the Gateway has no public endpoint, and only the dashboard is
    reachable publicly.

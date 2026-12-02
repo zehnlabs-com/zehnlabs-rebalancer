@@ -336,7 +336,7 @@ Implement these HTML routes:
 | `GET` | `/login` | Login form and pre-authentication CSRF session. |
 | `POST` | `/login` | Authenticate the fixed `admin` user and rotate the session ID. |
 | `POST` | `/logout` | Revoke the current session. |
-| `GET` | `/` | Status page: mode, onboarding state, Gateway, Zehnlabs, Ably, notification configuration state, pending work, and recent Runs. |
+| `GET` | `/` | Overview of mode, onboarding state, Gateway, Zehnlabs, Ably, notification configuration, queued activity, and recent Runs. |
 | `GET` | `/readiness` | Authenticated server-rendered Readiness fragment used while login-triggered checks are running. |
 | `GET` | `/onboarding` | Redirect authenticated users to `/accounts`; retained only for old bookmarks. |
 | `POST` | `/onboarding/save` | Compatibility alias for Account saving; not linked by the dashboard. |
@@ -359,7 +359,7 @@ Implement these HTML routes:
 | `GET` | `/work/{work_id}` | Show action status, timing, safe error, and linked Run. |
 | `POST` | `/work/{work_id}/cancel` | Cancel a pending action. |
 | `GET` | `/runs` | Complete retained Run history, newest first. |
-| `GET` | `/runs/{run_id}` | Purely presented verdict, Account impact, next action, timing, broker activity, planned orders, notes, investigation evidence, and safe errors. |
+| `GET` | `/runs/{run_id}` | Run results with verdict, next action, timing, Account and Activity navigation, per-symbol sell and buy activity, notes, retained evidence, and safe errors. |
 
 All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF; they must not change Accounts, Work Items, Runs, schedules, or broker state.
 
@@ -369,7 +369,7 @@ After successful authentication, `POST /login` must return the authenticated red
 
 An installation is ready for the current trading mode when at least one valid Account row exists for that mode and all enabled Accounts have valid assignments. There is no separate onboarding wizard. The Accounts page must:
 
-The empty Overview's always-enabled `Add accounts` action only navigates to `/accounts`; it never performs discovery. On Accounts, Add is disabled by default and while login discovery is running. The page polls the authenticated Add-action fragment so no refresh is required. Enable Add if and only if the completed login result contains at least one unsaved Account and usable Strategy choices. Clicking enabled Add renders that cached result without external I/O. No result, failed discovery, no unsaved Accounts, or no Strategy choices keeps Add disabled with an accurate explanation. Logout/login is the only way to refresh or retry managed-Account discovery.
+The empty Overview's always-enabled `Add accounts` action only navigates to `/accounts`; it never performs discovery. On Accounts, Add is disabled by default and while login discovery is running. The page polls the authenticated Add-action fragment and updates only the Add control and its status row. The Accounts heading and description stay in place. Enable Add if and only if the completed login result contains at least one unsaved Account and usable Strategy choices. Clicking enabled Add renders that cached result without external I/O. No result, failed discovery, no unsaved Accounts, or no Strategy choices keeps Add disabled with an accurate explanation. Logout/login is the only way to refresh or retry managed-Account discovery.
 
 1. show whether required environment settings are present without displaying their values;
 2. consume the successful login result that established Gateway authentication and retrieved managed IBKR Accounts, the Zehnlabs Strategy catalog, and built-in Replacement Sets;
@@ -378,7 +378,7 @@ The empty Overview's always-enabled `Add accounts` action only navigates to `/ac
 
 Discovery results are transient and are not Account rows until the user saves. Every new Account displayed by the add flow is stored when the user selects Save Accounts. Every stored Account, including a disabled Account, has a valid Strategy assignment; disabling preserves that assignment for later re-enablement.
 
-Saved Accounts are read-only by default. Edit explicitly unlocks one saved Account from durable state, refreshes the Strategy catalog without requiring Gateway discovery, and falls back to the cached current assignment if Zehnlabs is unavailable. It hides Preview, Rebalance, and Schedule until the change is saved or cancelled. Opening Edit must not depend on Gateway or Zehnlabs availability. New unsaved Accounts never show those actions. After successful login discovery, disable Add when every discovered Account is already saved and expose `No accounts available to add` as its hover tooltip. Strategy controls submit the catalog slug internally but display only the catalog `long_name`, with a readable non-slug fallback for retained history.
+Saved Accounts are read-only by default. Edit explicitly unlocks one saved Account from durable state, refreshes the Strategy catalog without requiring Gateway discovery, and falls back to the cached current assignment if Zehnlabs is unavailable. It hides Preview, Rebalance, and Schedule until the change is saved or cancelled. Opening Edit must not depend on Gateway or Zehnlabs availability. New unsaved Accounts never show those actions. While Add is disabled, show its explanation in a right-aligned row above the Account list. After successful login discovery, show `No accounts available to add.` when every discovered Account is already saved. Strategy controls submit the catalog slug internally but display only the catalog `long_name`, with a readable non-slug fallback for retained history.
 
 The persistent footer establishes `America/New_York` as the dashboard timezone; individual timestamps do not repeat the timezone. If the market is closed, confirmation pages show the exact next execution time and must not claim that a rebalance already occurred.
 
@@ -390,7 +390,9 @@ Account saves affect future signals and Work Items. Disabling, deleting, or chan
 
 New Accounts, changed Strategies, and re-enabled Accounts require fresh allocation-access validation. Disabling or removing an Account and changing only its Replacement Set must remain available during a Zehnlabs outage; unchanged Strategies are not revalidated for those safety-oriented mutations.
 
-Activity lists every pending or running Account action ahead of a bounded 200-item recent terminal history. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome. Run pages show the recorded trading mode, Preview/live type, semantic verdict, Account impact, required next action when one exists, timing, broker activity, planned orders, and progressive investigation evidence. A pure `StoredRun -> RunDetailView` interface owns those interpretations; templates do not reconstruct trading meaning. Missing evidence is rendered as unknown or unavailable, never as proof that no orders were placed or the Account was unchanged.
+Overview labels the queued action count `Activity` and uses the `Ready` badge colors for `Configured` notifications. Activity lists every pending or running Account action ahead of a bounded 200-item recent terminal history. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome.
+
+Run results show the recorded trading mode, Preview/live type, verdict, timing, and any required next action. The Account number links to its card when the Account is configured in the current trading mode. Keep the linked card heading visible below the sticky header. For a removed Account or a Run from another trading mode, display the Account number as text. An available Activity reference links to its Activity details. The `Refresh` link appears beneath the `Run in progress` alert while the Run is active. In Preview and live Runs, `Sells` and `Buys` use the subtitles `Sell order activity` and `Buy order activity` and show planned orders with any retained broker activity under the corresponding symbol. The Preview result explains the simulation. Notes appear as a bulleted list. While a live Run is active, Notes explain that final broker evidence is still unavailable. Expand `Details` to see the supporting Run evidence. A pure `StoredRun -> RunDetailView` interface supplies the trading interpretations. Missing evidence is labeled unknown or unavailable.
 
 A live-trading confirmation must name the Account, Strategy, Replacement Set, action, and execution time and require an unchecked acknowledgement that the action may place orders. It must not ask the user to log in a second time. Paper confirmations must still identify the action and timing but do not require the live acknowledgement.
 

@@ -19,9 +19,8 @@
     <div><dt>Message</dt><dd>{{ item.message or "—" }}</dd></div>
     <div><dt>Reference</dt><dd class="mono">{{ item.work_id }}</dd></div>
   </dl>
-  {% if item.status == "pending" or item.status == "running" or run %}
+  {% if item.status == "pending" or run %}
   <div class="panel__body cluster">
-    {% if item.status == "pending" or item.status == "running" %}<a class="button button--secondary" href="/work/{{ item.work_id }}">Refresh status</a>{% endif %}
     {% if run %}<a class="button" href="/runs/{{ run.run_id }}">View results</a>{% endif %}
     {% if item.status == "pending" %}
     <form method="post" action="/work/{{ item.work_id }}/cancel">
@@ -32,5 +31,5 @@
   </div>
   {% endif %}
 </section>
-{% if item.status == "pending" %}<p class="panel-note muted small">Cancelling stops this pending action. It does not cancel broker orders already sent.</p>{% elif item.status == "running" %}<p class="panel-note muted small">This action continues in the background. Refresh to see the latest status.</p>{% endif %}
+{% if item.status == "pending" %}<p class="panel-note muted small">Cancelling stops this pending action. It does not cancel broker orders already sent.</p>{% elif item.status == "running" %}<p class="panel-note muted small">This action continues in the background.</p>{% endif %}
 {% endblock %}

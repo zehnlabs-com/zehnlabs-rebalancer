@@ -1065,6 +1065,14 @@ class SQLiteState:
             row = connection.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
             return self._run(row) if row is not None else None
 
+    def get_run_work_id(self, run: StoredRun) -> Optional[str]:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT work_id FROM work_items WHERE account_id = ? AND run_id = ?",
+                (run.account_id, run.run_id),
+            ).fetchone()
+            return row["work_id"] if row is not None else None
+
     def list_runs(
         self,
         *,

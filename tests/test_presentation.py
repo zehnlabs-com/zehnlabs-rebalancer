@@ -223,9 +223,7 @@ def test_preview_never_implies_broker_activity() -> None:
     )
 
     assert view.account_impact == "Preview placed and cancelled no orders."
-    assert view.broker_activity.empty_message == (
-        "Preview placed and cancelled no orders."
-    )
+    assert view.broker_activity.evidence_message == "Broker evidence is not applicable to Preview."
     assert not view.broker_activity.sells
     assert not view.broker_activity.buys
     assert len(view.planned_sells) == 1
@@ -289,8 +287,8 @@ def test_pretrade_failure_reports_no_new_orders_and_retains_raw_allocations() ->
     assert view.account_impact == (
         "This run submitted no new orders and did not change the account."
     )
-    assert view.broker_activity.empty_message == (
-        "This run submitted no new broker orders."
+    assert view.broker_activity.evidence_message == (
+        "Order submission was not reached, so final broker evidence was not applicable."
     )
     assert any(
         item.label == "Raw strategy allocations" and "invalid" in item.value
@@ -632,7 +630,6 @@ def test_no_order_success_does_not_claim_sells_or_buys() -> None:
     assert view.broker_activity.evidence_message == (
         "No final broker-order evidence was required because this run submitted no new orders."
     )
-    assert view.broker_activity.empty_message == "No broker orders were required."
     assert view.next_action is None
 
 
@@ -698,9 +695,6 @@ def test_parent_result_explains_that_order_evidence_did_not_apply(
     )
     assert view.broker_activity.evidence_message == (
         "Order submission was not reached, so final broker evidence was not applicable."
-    )
-    assert view.broker_activity.empty_message == (
-        "This run submitted no new broker orders."
     )
 
 

@@ -10,10 +10,17 @@
       const template = document.createElement("template");
       template.innerHTML = (await response.text()).trim();
       const next = template.content.firstElementChild;
-      if (!next) throw new Error("Fragment response was empty");
+      if (!next || next.id !== current.id) throw new Error("Fragment response did not match the page");
+      const updates = Array.from(template.content.children, (fragment) => {
+        const target = document.getElementById(fragment.id);
+        if (!target) throw new Error("Fragment target was not found");
+        return { target, fragment };
+      });
+      for (const { target, fragment } of updates) {
+        target.replaceChildren(...fragment.childNodes);
+      }
       current.dataset.checking = next.dataset.checking;
       current.setAttribute("aria-busy", next.getAttribute("aria-busy"));
-      current.replaceChildren(...next.childNodes);
       if (current.dataset.checking === "true") {
         window.setTimeout(() => poll(current), 1000);
       }

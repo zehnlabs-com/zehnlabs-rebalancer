@@ -803,10 +803,18 @@ def build_router(
         run = application.get_run(run_id)
         if run is None:
             return HTMLResponse("Not found.", status_code=404)
+        account_card_available = any(
+            account.account_id == run.account_id and account.type == run.trading_mode
+            for account in application.list_accounts()
+        )
         return page(
             request,
             "run_detail.html",
-            {"view": build_run_detail_view(run)},
+            {
+                "view": build_run_detail_view(run),
+                "work_id": application.get_run_work_id(run),
+                "account_card_available": account_card_available,
+            },
             session,
         )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Literal, Mapping, Optional
@@ -225,6 +226,20 @@ class SellActivityView(_ViewModel):
     hold_reason: Optional[str] = None
     market_cap_price: Optional[str] = None
 
+    @property
+    def evidence_lines(self) -> tuple[str, ...]:
+        lines = [
+            f"Requested {self.requested_quantity} · Filled {self.filled_quantity}"
+            f" · Remaining {self.remaining_quantity}",
+            f"Application status {self.application_status} · Broker status {self.broker_status}",
+            f"Average fill price {self.average_fill_price}",
+        ]
+        if self.hold_reason:
+            lines.append(f"Hold reason {self.hold_reason}")
+        if self.market_cap_price:
+            lines.append(f"Market-cap price {self.market_cap_price}")
+        return tuple(lines)
+
 
 class BuyActivityView(_ViewModel):
     symbol: str
@@ -235,19 +250,31 @@ class BuyActivityView(_ViewModel):
     broker_status: str
     broker_error: Optional[str] = None
 
+    @property
+    def evidence_lines(self) -> tuple[str, ...]:
+        return (
+            f"BUY {self.requested_quantity} requested · {self.order_type} @ {self.limit_price}"
+            f" · {self.acknowledgement}",
+            f"Broker status {self.broker_status}",
+        )
+
 
 class BrokerActivityView(_ViewModel):
     evidence_message: str
-    empty_message: Optional[str] = None
     sells: tuple[SellActivityView, ...] = ()
     buys: tuple[BuyActivityView, ...] = ()
 
 
 class PlannedOrderView(_ViewModel):
     symbol: str
-    side: str
     quantity: str
     limit_price: Optional[str] = None
+
+
+class SymbolOrdersView(_ViewModel):
+    symbol: str
+    plans: tuple[PlannedOrderView, ...]
+    activity: tuple[SellActivityView | BuyActivityView, ...]
 
 
 class RunNoteView(_ViewModel):
@@ -273,19 +300,46 @@ class RunDetailView(_ViewModel):
     verdict: str
     verdict_tone: Tone
     summary: str
+    in_progress: bool
     account_impact: str
     next_action: Optional[str] = None
     safe_error_detail: Optional[str] = None
     facts: tuple[RunFactView, ...]
     timing: RunTimingView
     broker_activity: BrokerActivityView
-    planned_sells_description: str
-    planned_buys_description: str
     planned_sells: tuple[PlannedOrderView, ...]
     planned_buys: tuple[PlannedOrderView, ...]
     retry_information: Optional[str] = None
     notes: tuple[RunNoteView, ...] = ()
     investigation: tuple[InvestigationSectionView, ...] = ()
+
+    @property
+    def sells(self) -> tuple[SymbolOrdersView, ...]:
+        return _symbol_orders(self.planned_sells, self.broker_activity.sells)
+
+    @property
+    def buys(self) -> tuple[SymbolOrdersView, ...]:
+        return _symbol_orders(self.planned_buys, self.broker_activity.buys)
+
+
+def _symbol_orders(
+    plans: Sequence[PlannedOrderView],
+    activity: Sequence[SellActivityView | BuyActivityView],
+) -> tuple[SymbolOrdersView, ...]:
+    plans_by_symbol: dict[str, list[PlannedOrderView]] = defaultdict(list)
+    activity_by_symbol: dict[str, list[SellActivityView | BuyActivityView]] = defaultdict(list)
+    for order in plans:
+        plans_by_symbol[order.symbol].append(order)
+    for order in activity:
+        activity_by_symbol[order.symbol].append(order)
+    return tuple(
+        SymbolOrdersView(
+            symbol=symbol,
+            plans=tuple(plans_by_symbol.get(symbol, ())),
+            activity=tuple(activity_by_symbol.get(symbol, ())),
+        )
+        for symbol in dict.fromkeys((*plans_by_symbol, *activity_by_symbol))
+    )
 
 
 _PRE_ORDER_STAGES = frozenset(
@@ -421,7 +475,6 @@ def _planned_views(orders: Sequence[PlannedOrderOut]) -> tuple[PlannedOrderView,
     return tuple(
         PlannedOrderView(
             symbol=order.symbol,
-            side=order.side,
             quantity=_number(order.quantity),
             limit_price=_number(order.limit_price) if order.limit_price is not None else None,
         )
@@ -462,30 +515,6 @@ def _evidence_message(run: StoredRun, record: Optional[RunRecord]) -> str:
     if not record.final_order_evidence_complete:
         return "Final broker evidence could not be collected completely."
     return "Final broker evidence was collected."
-
-
-def _empty_activity_message(
-    run: StoredRun, record: Optional[RunRecord], *, has_activity: bool
-) -> Optional[str]:
-    if has_activity:
-        return None
-    if run.run_mode == RunMode.PREVIEW:
-        return "Preview placed and cancelled no orders."
-    if run.status == RunStatus.RUNNING:
-        return "Broker activity is not yet available."
-    if run.status == RunStatus.INTERRUPTED:
-        return "Broker activity was not recorded before the process stopped."
-    if record is None:
-        return "Broker activity was not recorded."
-    if record.final_order_evidence_complete is False:
-        return "Broker activity is unavailable because final evidence collection was incomplete."
-    if record.execution_stage in _PRE_ORDER_STAGES:
-        return "This run submitted no new broker orders."
-    if record.execution_stage is None:
-        return "Broker activity was not recorded."
-    if run.outcome == RunOutcome.SUCCEEDED:
-        return "No broker orders were required."
-    return "No broker orders were recorded."
 
 
 def _buy_counts(record: RunRecord) -> tuple[int, int, int, int]:
@@ -761,7 +790,6 @@ def build_run_detail_view(run: StoredRun) -> RunDetailView:
         buys = _buy_views(record)
     broker_activity = BrokerActivityView(
         evidence_message=_evidence_message(run, record),
-        empty_message=_empty_activity_message(run, record, has_activity=bool(sells or buys)),
         sells=sells,
         buys=buys,
     )
@@ -779,7 +807,6 @@ def build_run_detail_view(run: StoredRun) -> RunDetailView:
         else RUN_STATUS_PRESENTATION[run.status].verdict
     )
     facts = (
-        RunFactView(label="Account", value=run.account_id),
         RunFactView(label="Strategy", value=format_strategy_name(run.strategy_name)),
         RunFactView(label="Trading mode", value=run.trading_mode.upper()),
         RunFactView(
@@ -810,6 +837,7 @@ def build_run_detail_view(run: StoredRun) -> RunDetailView:
         verdict=copy.verdict,
         verdict_tone=copy.tone,
         summary=summary,
+        in_progress=run.status == RunStatus.RUNNING,
         account_impact=impact,
         next_action=next_action,
         safe_error_detail=(
@@ -827,16 +855,6 @@ def build_run_detail_view(run: StoredRun) -> RunDetailView:
             duration=_duration(started_at, finished_at),
         ),
         broker_activity=broker_activity,
-        planned_sells_description=(
-            "Market sells that would be submitted before buys."
-            if run.run_mode == RunMode.PREVIEW
-            else "Market sells planned before buys."
-        ),
-        planned_buys_description=(
-            "DAY limit buys that would be submitted after sells."
-            if run.run_mode == RunMode.PREVIEW
-            else "DAY limit buys planned after sells."
-        ),
         planned_sells=_planned_views(planned_sells),
         planned_buys=_planned_views(planned_buys),
         retry_information=retry_information,

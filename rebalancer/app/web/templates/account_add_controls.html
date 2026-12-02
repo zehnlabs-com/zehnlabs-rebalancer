@@ -1,0 +1,21 @@
+{% macro control(account_add) -%}
+<div id="account-add-control">
+  {% if account_add.enabled %}
+  <a class="button" href="/accounts/add">Add</a>
+  {% else %}
+  <span class="disabled-button" title="{{ account_add.message }}">
+    <button type="button" aria-describedby="account-add-message" disabled>Add</button>
+  </span>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro status(account_add) -%}
+<div id="account-add-status" data-poll-url="/accounts/add-action" data-checking="{{ 'true' if account_add.checking else 'false' }}" aria-live="polite" aria-busy="{{ 'true' if account_add.checking else 'false' }}">
+  {% if account_add.enabled %}
+  <span class="visually-hidden">{{ account_add.message }}</span>
+  {% else %}
+  <p id="account-add-message" class="small muted">{{ account_add.message }}</p>
+  {% endif %}
+</div>
+{%- endmacro %}

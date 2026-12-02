@@ -11,7 +11,7 @@ This is a breaking state-interface migration.
 7. Review old pending schedules and recreate only intended work in the dashboard.
 8. Do not replay a legacy manual-request file: whether it executed is ambiguous.
 9. Keep legacy JSONL Run files unchanged in the pre-upgrade backup for their remaining retention period; they are not imported.
-10. Complete the paper acceptance and restore drill before live activation. Include a transition between Strategies that requires whole-share sells and buys. Compare the execution quantities and cash reserve against the stored Run.
+10. Complete the paper acceptance and restore drill before live activation. Include a transition between Strategies that requires whole-share sells and buys. In Run results, follow the Account link for a configured paper Account and verify per-symbol broker evidence in **Sells** and **Buys**. Compare execution quantities and the cash reserve against the stored Run details.
 
 Retained SQLite Run JSON from an earlier dashboard release remains readable when it lacks execution-stage or final-order-evidence fields; the dashboard labels that evidence unknown rather than reconstructing it. Changes to `USER_NOTIFICATIONS_ENABLED` or `USER_NOTIFICATIONS_CHANNEL` take effect only after the deployment is recreated or redeployed. Overview reports configuration state but does not verify delivery or reveal the channel.
 

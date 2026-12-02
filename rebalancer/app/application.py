@@ -439,6 +439,9 @@ class RebalancerApplication:
     def get_run(self, run_id: str) -> Optional[StoredRun]:
         return self.state.get_run(run_id)
 
+    def get_run_work_id(self, run: StoredRun) -> Optional[str]:
+        return self.state.get_run_work_id(run)
+
     def stop_accepting(self) -> None:
         self.accepting_mutations = False
         self.work.stop_accepting()

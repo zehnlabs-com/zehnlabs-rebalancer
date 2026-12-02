@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% import "components.html" as ui %}
+{% import "account_add_controls.html" as add %}
 {% block title %}Accounts · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
 {% call ui.page_header('Configuration', 'Accounts', 'Configure brokerage accounts and connect them to strategies.') %}
-  {% if not editable_account_ids %}
-  {% include "account_add_action.html" %}
-  {% endif %}
+  {% if not editable_account_ids %}{{ add.control(account_add) }}{% endif %}
 {% endcall %}
+{% if not editable_account_ids %}{{ add.status(account_add) }}{% endif %}
 
 {% if error %}
   {% call ui.alert('error', 'Account changes were not saved') %}
@@ -23,7 +23,7 @@
     {% set errors = field_errors.get(row.account_id, {}) %}
     {% set stored = row.account_id in stored_account_ids %}
     {% set editing = row.account_id in editable_account_ids %}
-    <fieldset class="account-card">
+    <fieldset class="account-card" id="account-{{ row.account_id }}">
       <legend>{{ row.account_id }}</legend>
       <div class="account-card__header">
         <div class="account-card__identity">

@@ -26,6 +26,7 @@ from app.results import (
     ExecutedOrder,
     FailureReason,
     NoteOut,
+    PlannedOrderOut,
     RecordedAllocation,
     RunMode,
     RunOutcome,
@@ -48,6 +49,7 @@ from app.state.models import (
     RunStart,
     WebSession,
     WorkItem,
+    WorkRunStart,
     WorkSource,
     WorkStatus,
     utc_now_text,
@@ -478,7 +480,7 @@ class DashboardHarness:
             run_id=selected_run_id,
             batch_id="acceptance-preview-batch",
             account=selected,
-            trading_mode=self.settings.trading_mode,
+            trading_mode=selected.type,
             run_mode=RunMode.PREVIEW,
             source=RunSource.INITIAL,
             requested_at=started,
@@ -636,7 +638,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
             accounts.text,
         )
-        self.assertIn("Account discovery is unavailable", accounts.text)
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">'
+            'Account discovery is unavailable. Log out and back in to retry.</p>',
+            accounts.text,
+        )
 
     def test_login_discovery_disables_add_when_every_account_is_saved(self):
         self.harness.close()
@@ -646,19 +652,19 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         accounts = client.get("/accounts")
 
         self.assertEqual(self.harness.accounts.discovery_calls, 1)
-        self.assertIn(
-            'title="No accounts available to add."', accounts.text
-        )
-        self.assertIn(
-            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+        self.assertIn('title="No accounts available to add."', accounts.text)
+        self.assertRegex(
             accounts.text,
+            r'<div class="page-header__actions">\s*<div id="account-add-control">\s*<span[^>]*>\s*'
+            r'<button type="button" aria-describedby="account-add-message" disabled>Add</button>\s*</span>\s*'
+            r'</div>\s*</div>\s*</div>\s*<div id="account-add-status"[^>]*aria-live="polite"[^>]*>\s*'
+            r'<p id="account-add-message" class="small muted">No accounts available to add\.</p>'
+            r'(?s:.*?)<div class="account-list">',
         )
 
         self.harness.state.replace_accounts("paper", [])
         accounts = client.get("/accounts")
-        self.assertNotIn(
-            'title="No accounts available to add"', accounts.text
-        )
+        self.assertNotIn('id="account-add-message"', accounts.text)
         self.assertIn('href="/accounts/add">Add</a>', accounts.text)
 
     def test_overview_and_add_use_only_the_login_discovery_result(self):
@@ -675,6 +681,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         add = client.get("/accounts/add")
 
         self.assertIn('<a class="button" href="/accounts">Add accounts</a>', overview.text)
+        self.assertIn('<span class="metric-card__label">Activity</span>', overview.text)
         self.assertNotIn("/accounts/discover", overview.text)
         self.assertIn('href="/accounts/add">Add</a>', accounts.text)
         self.assertEqual(add.status_code, 200)
@@ -697,14 +704,32 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             checking.text,
         )
         self.assertIn("/static/fragment_poll.js?v=", checking.text)
-        self.assertIn('aria-describedby="account-add-message"', checking.text)
-        self.assertIn("Checking for accounts to add.", checking.text)
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">Checking for accounts to add.</p>',
+            checking.text,
+        )
 
         asyncio.run(self.harness.accounts.refresh_readiness())
         available = client.get("/accounts/add-action")
 
         self.assertIn('data-checking="false"', available.text)
         self.assertIn('href="/accounts/add">Add</a>', available.text)
+        self.assertIn('id="account-add-status"', available.text)
+        self.assertIn('id="account-add-control"', available.text)
+        self.assertNotIn('<h1>', available.text)
+        self.assertIn('class="visually-hidden">Accounts discovered at login are available to add.', available.text)
+        self.assertNotIn('id="account-add-message"', available.text)
+
+        self.harness.accounts._login_discovery = DiscoveryResult(
+            accounts=(ACCOUNT_ID,),
+            strategies=(),
+            replacement_sets=(),
+        )
+        unavailable = client.get("/accounts/add-action")
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">No Strategies are available to assign.</p>',
+            unavailable.text,
+        )
 
     def test_readiness_states_are_specific_and_safe(self):
         client, _ = self.harness.login()
@@ -797,6 +822,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
                     self.assertIn(state, response.text)
                     self.assertIn(message, response.text)
                     self.assertNotIn(secret_channel, response.text)
+                    if state == "Configured":
+                        self.assertIn(
+                            'class="status-badge status-badge--success" data-status="configured"',
+                            response.text,
+                        )
                 finally:
                     harness.close()
 
@@ -897,7 +927,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         accounts = client.get("/accounts")
 
-        self.assertIn('title="No accounts available to add."', accounts.text)
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">No accounts available to add.</p>',
+            accounts.text,
+        )
         self.assertIn(
             '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
             accounts.text,
@@ -1074,6 +1107,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("rebalance", receipt.text)
         self.assertIn("pending", receipt.text)
         self.assertIn("Cancel rebalance", receipt.text)
+        self.assertNotIn("Refresh status", receipt.text)
         self.assertNotIn("Work Item", receipt.text)
 
         cancelled = client.post(
@@ -1137,8 +1171,74 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertNotIn("PAPER · Preview", listing.text)
         self.assertIn("Trading mode", detail.text)
         self.assertIn("Run type", detail.text)
-        self.assertIn("Market sells that would be submitted before buys.", detail.text)
-        self.assertNotIn("Market sells submitted before buys.", detail.text)
+        self.assertIn("Sell order activity", detail.text)
+        self.assertIn("Buy order activity", detail.text)
+        self.assertIn("The preview calculated a plan without placing or cancelling orders.", detail.text)
+        self.assertNotIn('class="run-refresh"', detail.text)
+        self.assertNotIn("Activity ID", detail.text)
+
+    def test_running_run_links_to_its_account_and_activity_and_can_refresh(self):
+        item = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.REBALANCE, "run-detail-navigation"
+        ).item
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="running-dashboard-action",
+            batch_id="running-dashboard-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_work_batch(
+            [WorkRunStart(work_id=item.work_id, run=start)], requested
+        )
+        client, _ = self.harness.login()
+
+        path = f"/runs/{start.run_id}"
+        detail = client.get(path).text
+        self.assertIn("Run in progress", detail)
+        self.assertIn(
+            "<li>Final broker evidence is not available while execution is in progress.</li>",
+            detail,
+        )
+        self.assertRegex(detail, rf'class="run-refresh">\s*<a href="{path}">\s*Refresh')
+        self.assertIn(f'href="/accounts#account-{ACCOUNT_ID}">{ACCOUNT_ID}</a>', detail)
+        self.assertIn(f'id="account-{ACCOUNT_ID}"', client.get("/accounts").text)
+        self.assertIn(f'href="/work/{item.work_id}">{item.work_id}</a>', detail)
+        self.assertEqual(client.get(f"/work/{item.work_id}").status_code, 200)
+
+        self.harness.state.recover_interrupted(self.harness.clock.now())
+        interrupted = client.get(path).text
+        self.assertNotIn('class="run-refresh"', interrupted)
+        self.assertIn("<li>No durable final broker evidence was recorded.</li>", interrupted)
+
+    def test_retained_run_shows_removed_account_without_a_card_link(self):
+        run_id = self.harness.record_successful_preview()
+        client, csrf = self.harness.login()
+        removal = client.post(
+            f"/accounts/{ACCOUNT_ID}/remove",
+            data={"csrf_token": csrf},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertIn(f"Account {ACCOUNT_ID} removed.", removal.text)
+
+        detail = client.get(f"/runs/{run_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(f"<dd>{ACCOUNT_ID}</dd>", detail.text)
+        self.assertNotIn(f'href="/accounts#account-{ACCOUNT_ID}"', detail.text)
+
+    def test_retained_run_does_not_link_to_an_account_in_another_mode(self):
+        live_account = self.harness.account.model_copy(update={"type": "live"})
+        run_id = self.harness.record_successful_preview(live_account)
+        client, _ = self.harness.login()
+
+        self.assertIn(f'id="account-{ACCOUNT_ID}"', client.get("/accounts").text)
+        detail = client.get(f"/runs/{run_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(f"<dd>{ACCOUNT_ID}</dd>", detail.text)
+        self.assertNotIn(f'href="/accounts#account-{ACCOUNT_ID}"', detail.text)
 
     def test_live_run_detail_describes_buy_acknowledgement_and_estimated_cash(self):
         requested = utc_now_text(self.harness.clock.now())
@@ -1180,6 +1280,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             execution_stage=ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS,
             final_order_evidence_complete=True,
             executed=[sell],
+            planned_buys=[PlannedOrderOut(symbol="BBB", side="BUY", quantity=3, limit_price=12.34)],
             buy_orders=[accepted_buy],
             estimated_cash_remaining=42.25,
         )
@@ -1264,7 +1365,16 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             "Required sells filled and IBKR accepted every required buy.",
             success.text,
         )
-        self.assertIn("Buy submissions", success.text)
+        self.assertNotIn(">Broker activity<", success.text)
+        self.assertNotIn(">Account impact<", success.text)
+        self.assertIn("<h2>Sells</h2><p>Sell order activity</p>", success.text)
+        self.assertIn("<h2>Buys</h2><p>Buy order activity</p>", success.text)
+        self.assertRegex(success.text, r"(?s)<strong>AAA</strong>\s*<ul[^>]*>\s*<li>\s*<div>Requested 2")
+        self.assertRegex(
+            success.text,
+            r'\s*<strong>BBB</strong>\s*<ul[^>]*>\s*<li>Planned 3 shares at limit 12.34</li>'
+            r'\s*<li>\s*<div>BUY 3 requested',
+        )
         self.assertIn("BUY 3 requested", success.text)
         self.assertIn("LIMIT @ 12.34", success.text)
         self.assertIn("Broker status Submitted", success.text)
@@ -1272,6 +1382,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertNotIn("avg 12.34", success.text)
         self.assertIn("Estimated cash after all buys fill at their limit prices", success.text)
         self.assertIn("42.25", success.text)
+        self.assertIn('<h2 id="investigation-title">Details</h2>', success.text)
 
         self.assertIn(
             "Required order state failed validation",
@@ -1280,7 +1391,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("0 accepted", failed.text)
         self.assertIn("1 rejected", failed.text)
         self.assertIn("Broker error 201", failed.text)
-        self.assertIn("Broker error 201: Order rejected.", failed.text)
+        self.assertIn("<li>Broker error 201: Order rejected.</li>", failed.text)
         self.assertIn(
             "This rebalance attempt will not be automatically retried.", failed.text
         )

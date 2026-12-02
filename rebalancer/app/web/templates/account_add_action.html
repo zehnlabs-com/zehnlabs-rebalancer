@@ -1,10 +1,3 @@
-<div id="account-add-action" data-poll-url="/accounts/add-action" data-checking="{{ 'true' if account_add.checking else 'false' }}" aria-live="polite" aria-busy="{{ 'true' if account_add.checking else 'false' }}">
-  {% if account_add.enabled %}
-  <a class="button" href="/accounts/add">Add</a>
-  {% else %}
-  <span class="disabled-button" title="{{ account_add.message }}">
-    <button type="button" aria-describedby="account-add-message" disabled>Add</button>
-  </span>
-  <span id="account-add-message" class="muted small">{{ account_add.message }}</span>
-  {% endif %}
-</div>
+{% import "account_add_controls.html" as add %}
+{{ add.status(account_add) }}
+{{ add.control(account_add) }}

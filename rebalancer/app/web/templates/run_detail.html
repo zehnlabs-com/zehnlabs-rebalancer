@@ -1,17 +1,52 @@
 {% extends "base.html" %}
 {% import "components.html" as ui %}
+{% macro order_panel(title, description, groups) %}
+<article class="panel">
+  <div class="panel__header"><div><h2>{{ title }}</h2><p>{{ description }}</p></div></div>
+  <div class="panel__body">
+    {% if groups %}
+    <ul class="order-list">
+      {% for group in groups %}
+      <li>
+        <strong>{{ group.symbol }}</strong>
+        <ul class="order-list__details">
+          {% for plan in group.plans %}
+          <li>Planned {{ plan.quantity }} shares{% if plan.limit_price %} at limit {{ plan.limit_price }}{% endif %}</li>
+          {% endfor %}
+          {% for order in group.activity %}
+          <li>
+            {% for line in order.evidence_lines %}<div>{{ line }}</div>{% endfor %}
+            {% if order.broker_error %}<div>Broker error {{ order.broker_error }}</div>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">No orders to show.</p>
+    {% endif %}
+  </div>
+</article>
+{% endmacro %}
+
 {% block title %}Run {{ view.run_id }} · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-{% call ui.page_header('Run detail', 'Run results', 'View the result, account impact, and retained evidence for this run.') %}
+{% call ui.page_header('', 'Run results', '') %}
   <a class="button button--secondary" href="/runs">Back to Runs</a>
 {% endcall %}
 
 {% call ui.alert(view.verdict_tone, view.verdict) %}<p>{{ view.summary }}</p>{% endcall %}
 
-{% call ui.alert('info', 'Account impact') %}<p>{{ view.account_impact }}</p>{% endcall %}
-
-{% if view.next_action %}
-  {% call ui.alert('warning', 'Next action') %}<p>{{ view.next_action }}</p>{% endcall %}
+{% if view.in_progress %}
+<div class="run-refresh">
+  <a href="/runs/{{ view.run_id }}">
+    Refresh
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M16.5 8a6.7 6.7 0 1 0-.7 5.8M16.5 3.5V8H12"/>
+    </svg>
+  </a>
+</div>
 {% endif %}
 
 {% if view.safe_error_detail %}
@@ -25,7 +60,14 @@
   <div class="panel__header"><div><h2 id="run-facts-title">Run facts</h2><p class="mono">{{ view.run_id }}</p></div></div>
   <div class="panel__body">
     <dl class="detail-grid">
-      {% for fact in view.facts %}<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}
+      <div>
+        <dt>Account</dt>
+        <dd>{% if account_card_available %}<a href="/accounts#account-{{ view.account_id }}">{{ view.account_id }}</a>{% else %}{{ view.account_id }}{% endif %}</dd>
+      </div>
+      {% for fact in view.facts %}
+      <div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
+      {% endfor %}
+      {% if work_id %}<div><dt>Activity ID</dt><dd class="mono"><a href="/work/{{ work_id }}">{{ work_id }}</a></dd></div>{% endif %}
       <div><dt>Requested</dt><dd><time datetime="{{ view.timing.requested_at }}">{{ view.timing.requested }}</time></dd></div>
       {% if view.timing.started %}<div><dt>Started</dt><dd><time datetime="{{ view.timing.started_at }}">{{ view.timing.started }}</time></dd></div>{% endif %}
       {% if view.timing.finished %}<div><dt>Finished</dt><dd><time datetime="{{ view.timing.finished_at }}">{{ view.timing.finished }}</time></dd></div>{% endif %}
@@ -34,78 +76,36 @@
   </div>
 </section>
 
-<section class="panel section" aria-labelledby="broker-activity-title">
-  <div class="panel__header"><div><h2 id="broker-activity-title">Broker activity</h2><p>{{ view.broker_activity.evidence_message }}</p></div></div>
-  <div class="panel__body">
-    {% if view.broker_activity.empty_message %}<p class="muted">{{ view.broker_activity.empty_message }}</p>{% endif %}
-    {% if view.broker_activity.sells %}
-    <h3>Sell activity</h3>
-    <ul class="order-list">
-      {% for order in view.broker_activity.sells %}
-      <li class="order-list__item--diagnostic">
-        <span class="order-list__symbol">{{ order.symbol }}</span>
-        <span class="order-list__meta">Requested {{ order.requested_quantity }} · Filled {{ order.filled_quantity }} · Remaining {{ order.remaining_quantity }}</span>
-        <span class="order-list__meta">Application status {{ order.application_status }} · Broker status {{ order.broker_status }}</span>
-        <span class="order-list__meta">Average fill price {{ order.average_fill_price }}</span>
-        {% if order.broker_error %}<span class="order-list__meta">Broker error {{ order.broker_error }}</span>{% endif %}
-        {% if order.hold_reason %}<span class="order-list__meta">Hold reason {{ order.hold_reason }}</span>{% endif %}
-        {% if order.market_cap_price %}<span class="order-list__meta">Market-cap price {{ order.market_cap_price }}</span>{% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    {% if view.broker_activity.buys %}
-    <h3>Buy submissions</h3>
-    <ul class="order-list">
-      {% for order in view.broker_activity.buys %}
-      <li class="order-list__item--diagnostic">
-        <span class="order-list__symbol">{{ order.symbol }}</span>
-        <span class="order-list__meta">BUY {{ order.requested_quantity }} requested · {{ order.order_type }} @ {{ order.limit_price }} · {{ order.acknowledgement }}</span>
-        <span class="order-list__meta">Broker status {{ order.broker_status }}</span>
-        {% if order.broker_error %}<span class="order-list__meta">Broker error {{ order.broker_error }}</span>{% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-  </div>
+<section class="order-grid section" aria-label="Orders">
+  {{ order_panel('Sells', 'Sell order activity', view.sells) }}
+  {{ order_panel('Buys', 'Buy order activity', view.buys) }}
 </section>
 
-<section class="order-grid section" aria-label="Planned orders">
-  <article class="panel">
-    <div class="panel__header"><div><h2>Planned sells</h2><p>{{ view.planned_sells_description }}</p></div>{{ ui.label_badge(view.planned_sells|length ~ ' orders') }}</div>
-    <div class="panel__body"><ul class="order-list">{% for order in view.planned_sells %}<li><span class="order-list__symbol">{{ order.symbol }}</span><span class="order-list__meta">{{ order.side }} {{ order.quantity }} shares</span></li>{% else %}<li><span class="muted">None</span></li>{% endfor %}</ul></div>
-  </article>
-  <article class="panel">
-    <div class="panel__header"><div><h2>Planned buys</h2><p>{{ view.planned_buys_description }}</p></div>{{ ui.label_badge(view.planned_buys|length ~ ' orders') }}</div>
-    <div class="panel__body"><ul class="order-list">{% for order in view.planned_buys %}<li><span class="order-list__symbol">{{ order.symbol }}</span><span class="order-list__meta">{{ order.side }} {{ order.quantity }} shares{% if order.limit_price %} · limit {{ order.limit_price }}{% endif %}</span></li>{% else %}<li><span class="muted">None</span></li>{% endfor %}</ul></div>
-  </article>
-</section>
-
-{% if view.retry_information %}
-  {% call ui.alert('info', 'Retry') %}<p>{{ view.retry_information }}</p>{% endcall %}
-{% endif %}
-
-{% if view.notes %}
 <section class="panel section" aria-labelledby="notes-title">
-  <div class="panel__header"><div><h2 id="notes-title">Notes</h2><p>Calculation and execution context retained with this run.</p></div></div>
+  <div class="panel__header"><h2 id="notes-title">Notes</h2></div>
   <div class="panel__body">
-    {% for note in view.notes %}
-      {% call ui.alert(note.level, note.label) %}<p>{{ note.text }}</p>{% endcall %}
-    {% endfor %}
+    <ul class="run-notes">
+      <li>{{ view.account_impact }}</li>
+      <li>{{ view.broker_activity.evidence_message }}</li>
+      {% if view.next_action %}<li>{{ view.next_action }}</li>{% endif %}
+      {% if view.retry_information %}<li>{{ view.retry_information }}</li>{% endif %}
+      {% for note in view.notes %}<li>{{ note.text }}</li>{% endfor %}
+    </ul>
   </div>
 </section>
-{% endif %}
 
 {% if view.investigation %}
 <section class="panel section" aria-labelledby="investigation-title">
-  <details>
-    <summary id="investigation-title">Investigation details</summary>
-    {% for section in view.investigation %}
-    <section class="section" aria-labelledby="investigation-section-{{ loop.index }}">
-      <h3 id="investigation-section-{{ loop.index }}">{{ section.title }}</h3>
-      <dl class="detail-grid">{% for item in section.items %}<div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>{% endfor %}</dl>
-    </section>
-    {% endfor %}
+  <details class="run-details">
+    <summary class="panel__header"><h2 id="investigation-title">Details</h2></summary>
+    <div class="panel__body stack">
+      {% for section in view.investigation %}
+      <section aria-labelledby="investigation-section-{{ loop.index }}">
+        <h3 id="investigation-section-{{ loop.index }}">{{ section.title }}</h3>
+        <dl class="detail-grid">{% for item in section.items %}<div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>{% endfor %}</dl>
+      </section>
+      {% endfor %}
+    </div>
   </details>
 </section>
 {% endif %}
