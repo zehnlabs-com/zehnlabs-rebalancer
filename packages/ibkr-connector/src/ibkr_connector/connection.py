@@ -7,7 +7,7 @@ import logging
 import math
 from typing import Any, Collection, Optional, Sequence
 
-from ib_async import IB, LimitOrder, MarketOrder, StartupFetch, Stock
+from ib_async import IB, LimitOrder, MarketOrder, RequestError, StartupFetch, Stock
 
 from broker_connector_base import (
     AccountState,
@@ -41,6 +41,25 @@ def _price(value: Any) -> Optional[float]:
     if math.isnan(value) or math.isinf(value) or value <= 0:
         return None
     return value
+
+
+def _nonnegative_number(value: Any) -> Optional[float]:
+    """A finite number >= 0, preserving a broker-reported zero."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def _nonblank_text(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
 
 
 def _parse_money(value: Any, tag: str) -> float:
@@ -158,7 +177,10 @@ class IBKRConnection(BrokerConnection):
             try:
                 ib.disconnect()
             except Exception as exc:  # noqa: BLE001 - close never raises outward
-                self._log.warning("Error disconnecting from IBKR Gateway: %s", exc)
+                self._log.warning(
+                    "Error disconnecting from IBKR Gateway (%s)",
+                    type(exc).__name__,
+                )
 
     # ------------------------------------------------------------------ #
     async def account_state(self) -> AccountState:
@@ -209,6 +231,26 @@ class IBKRConnection(BrokerConnection):
             net_liquidation=nlv,
             positions=tuple(positions),
         )
+
+    async def refresh_account_state(self) -> AccountState:
+        """Refresh both account values and positions before returning a snapshot."""
+        ib = self._require()
+        try:
+            await self._bounded(
+                ib.reqAccountUpdatesMultiAsync(self.account_id),
+                AccountDataError,
+                "Account values refresh",
+            )
+            await self._bounded(
+                ib.reqPositionsAsync(),
+                AccountDataError,
+                "Positions refresh",
+            )
+        except AccountDataError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - normalize broker refresh failures
+            raise AccountDataError("Fresh account state could not be obtained from IBKR") from exc
+        return await self.account_state()
 
     # ------------------------------------------------------------------ #
     async def _qualify(self, symbols: Collection[str]) -> list[Any]:
@@ -311,7 +353,10 @@ class IBKRConnection(BrokerConnection):
         ib_order.orderRef = f"zl-rebalancer:{order.run_id}"
         ib_order.outsideRth = False
 
-        trade = ib.placeOrder(contract, ib_order)
+        try:
+            trade = ib.placeOrder(contract, ib_order)
+        except RequestError as exc:
+            raise OrderPlacementError(exc.message, code=exc.code) from exc
         handle = str(trade.order.orderId)
         self._trades[handle] = trade
         await asyncio.sleep(self._cfg.order_placement_delay_seconds)
@@ -333,10 +378,14 @@ class IBKRConnection(BrokerConnection):
                 status = OrderStatus.REJECTED
             else:
                 status = OrderStatus.WORKING  # empty/unknown counts as WORKING
-            message = None
+            error_code = None
+            error_message = None
             for entry in reversed(trade.log):
-                if getattr(entry, "message", None):
-                    message = entry.message
+                code = getattr(entry, "errorCode", 0)
+                message = getattr(entry, "message", None)
+                if code:
+                    error_code = int(code)
+                    error_message = message or None
                     break
             result.append(OrderState(
                 handle=handle,
@@ -346,7 +395,18 @@ class IBKRConnection(BrokerConnection):
                 status=status,
                 filled_quantity=float(trade.orderStatus.filled),
                 average_fill_price=_price(trade.orderStatus.avgFillPrice),
-                message=message,
+                broker_status=raw or "",
+                broker_error_code=error_code,
+                broker_error_message=error_message,
+                remaining_quantity=_nonnegative_number(
+                    getattr(trade.orderStatus, "remaining", None)
+                ),
+                hold_reason=_nonblank_text(
+                    getattr(trade.orderStatus, "whyHeld", None)
+                ),
+                market_cap_price=_price(
+                    getattr(trade.orderStatus, "mktCapPrice", None)
+                ),
             ))
         return result
 

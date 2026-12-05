@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Overview · Zehnlabs Rebalancer{% endblock %}
+{% block content %}
+{% call ui.page_header('Overview', 'System overview', 'Monitor connectivity, pending actions, and recent activity.') %}
+  {% if status.onboarded %}
+    <a class="button button--brand-cta" href="/accounts">Manage accounts</a>
+  {% else %}
+    <a class="button" href="/accounts">Add accounts</a>
+  {% endif %}
+{% endcall %}
+
+{% if status.critical_storage_error %}
+  {% call ui.alert('error', 'Storage requires attention') %}<p>{{ status.critical_storage_error }}</p>{% endcall %}
+{% endif %}
+{% if status.readiness.degraded_error %}
+  {% call ui.alert('warning', 'Signal delivery is degraded') %}<p>{{ status.readiness.degraded_error }}</p>{% endcall %}
+{% endif %}
+{% if not status.onboarded %}
+  {% call ui.alert('info', 'Add an account') %}
+    <p>Add a brokerage account and assign it a strategy.</p>
+  {% endcall %}
+{% endif %}
+
+<section class="metric-grid" aria-label="Operational summary">
+  <div class="metric-card">
+    <span class="metric-card__label">Trading mode</span>
+    <span class="metric-card__value">{{ status.trading_mode|upper }}</span>
+    <span class="metric-card__meta">Paper or Live</span>
+  </div>
+  <div class="metric-card">
+    <span class="metric-card__label">Accounts</span>
+    <span class="metric-card__value">{{ "Ready" if status.onboarded else "Required" }}</span>
+    <span class="metric-card__meta">{{ "Accounts are configured" if status.onboarded else "Add at least one account" }}</span>
+  </div>
+  <div class="metric-card">
+    <span class="metric-card__label">Activity</span>
+    <span class="metric-card__value">{{ status.pending_work }}</span>
+    <span class="metric-card__meta">Queued for execution</span>
+  </div>
+  <div class="metric-card">
+    <span class="metric-card__label">Request intake</span>
+    <span class="metric-card__value">{{ "Available" if status.accepting_mutations else "Paused" }}</span>
+    <span class="metric-card__meta">{{ "New requests can be submitted" if status.accepting_mutations else "New requests are temporarily paused" }}</span>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="readiness-title">
+  <div class="panel__header">
+    <div><h2 id="readiness-title">Readiness</h2><p>Connectivity is checked after sign-in.</p></div>
+  </div>
+  <div class="panel__body">{% include "readiness.html" %}</div>
+</section>
+<script defer src="/static/fragment_poll.js?v={{ fragment_poll_js_version }}"></script>
+
+<section class="section" aria-labelledby="recent-runs-title">
+  <div class="section-heading">
+    <div><h2 id="recent-runs-title">Recent Runs</h2><p>The latest activity across configured accounts.</p></div>
+    <a href="/runs">View all runs</a>
+  </div>
+  {% if status.recent_runs %}
+  <div class="table-shell" role="region" tabindex="0" aria-label="Recent runs table">
+    <table class="data-table">
+      <caption class="visually-hidden">Ten most recent runs</caption>
+      <thead><tr><th scope="col">Account</th><th scope="col">Requested</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
+      <tbody>
+      {% for run in status.recent_runs %}
+        <tr>
+          <td><a href="/runs/{{ run.run_id }}">{{ run.account_id }}</a></td>
+          <td><time class="table-secondary mono" datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></td>
+          <td>{{ run.run_mode|replace('_', ' ')|title }}</td>
+          <td>{{ ui.status_badge(run.status) }}</td>
+          <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}Awaiting result{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    {% if status.onboarded %}
+      {% call ui.empty_state('No Runs yet', 'Preview an enabled account to verify connectivity and see its first run here.') %}
+        <a class="button button--secondary" href="/accounts">View accounts</a>
+      {% endcall %}
+    {% else %}
+      {{ ui.empty_state('No Runs yet', 'Runs will appear here after an account is added and an action finishes.') }}
+    {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

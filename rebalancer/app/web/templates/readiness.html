@@ -1,0 +1,19 @@
+{% import "components.html" as ui %}
+<div id="readiness-status" class="readiness-grid" data-poll-url="/readiness" data-checking="{{ 'true' if status.readiness.checking else 'false' }}" aria-live="polite" aria-busy="{{ 'true' if status.readiness.checking else 'false' }}">
+  <article class="readiness-card">
+    <div class="readiness-card__header"><h3>IBKR Gateway</h3>{{ ui.status_badge(status.readiness.gateway_state) }}</div>
+    <p>{{ status.readiness.gateway_message }}</p>
+  </article>
+  <article class="readiness-card">
+    <div class="readiness-card__header"><h3>Zehnlabs</h3>{{ ui.status_badge(status.readiness.zehnlabs_state) }}</div>
+    <p>{{ status.readiness.zehnlabs_message }}</p>
+  </article>
+  <article class="readiness-card">
+    <div class="readiness-card__header"><h3>Strategy signals</h3>{{ ui.status_badge(status.readiness.ably_state) }}</div>
+    <p>{{ status.readiness.ably_message }}</p>
+  </article>
+  <article class="readiness-card">
+    <div class="readiness-card__header"><h3>Notifications</h3>{{ ui.status_badge(status.readiness.notifications.state) }}</div>
+    <p>{{ status.readiness.notifications.message }}</p>
+  </article>
+</div>

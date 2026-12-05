@@ -290,10 +290,15 @@ def _solve(
             msg=False,
             gapRel=0.0,
             gapAbs=0.0,
+            # The previous optimum remains feasible after its bound is added.
+            warmStart=getattr(problem, "solverModel", None) is not None,
             threads=1,
             timeLimit=optimization_timeout_seconds,
             parallel="off",
             random_seed=0,
+            # Scale monetary bounds from ticks to near-dollar magnitude inside HiGHS.
+            # Its power-of-two scaling preserves whole-share integrality.
+            user_bound_scale=-MONEY_SCALE.bit_length(),
             mip_feasibility_tolerance=_SOLVER_FEASIBILITY_TOLERANCE,
             primal_feasibility_tolerance=_SOLVER_FEASIBILITY_TOLERANCE,
         )
@@ -315,7 +320,7 @@ def _solve(
     except OptimizationError:
         raise
     except Exception as exc:  # noqa: BLE001 - every solver failure fails closed
-        raise OptimizationError(f"HiGHS solve failed: {type(exc).__name__}: {exc}") from exc
+        raise OptimizationError("HiGHS solve failed unexpectedly.") from exc
 
 
 def _integer_value(variable: pulp.LpVariable, name: str) -> int:

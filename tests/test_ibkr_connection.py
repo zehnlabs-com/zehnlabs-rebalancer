@@ -1,9 +1,12 @@
 """WP4 acceptance tests: IBKRConnection against a mocked ib_async.IB (PRD §9)."""
 
 import asyncio
+import logging
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import patch
+
+from ib_async import RequestError
 
 from app_config import IBKRConfig
 from broker_connector_base import (
@@ -39,8 +42,8 @@ def bar(close):
     return NS(close=close)
 
 
-def logentry(message):
-    return NS(message=message)
+def logentry(message, error_code=0):
+    return NS(message=message, errorCode=error_code)
 
 
 class FakeIB:
@@ -61,6 +64,7 @@ class FakeIB:
         self.cancelled = set()
         self.connected_kwargs = None
         self.account_update_multi_calls = []
+        self.positions_requests = 0
 
     def isConnected(self):
         return self.connected
@@ -73,6 +77,10 @@ class FakeIB:
     async def reqAccountUpdatesMultiAsync(self, account):
         self.account_update_multi_calls.append(account)
         return None
+
+    async def reqPositionsAsync(self):
+        self.positions_requests += 1
+        return list(self.raw_positions)
 
     def disconnect(self):
         self.connected = False
@@ -156,6 +164,24 @@ def make_conn(fake, account_values=None, raw_positions=None, manage=False):
 
 
 class ConnectTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnect_failure_does_not_log_exception_text(self):
+        secret = "raw-gateway-secret"
+        logger = logging.getLogger("test_ibkr_safe_logging")
+
+        class FailingDisconnectIB(FakeIB):
+            def disconnect(self):
+                raise RuntimeError(secret)
+
+        conn = IBKRConnection("U123456", 42, TEST_CFG, SETTINGS, logger=logger)
+        conn._ib = FailingDisconnectIB()
+
+        with self.assertLogs(logger.name, level="WARNING") as captured:
+            await conn.close()
+
+        output = "\n".join(captured.output)
+        self.assertNotIn(secret, output)
+        self.assertIn("RuntimeError", output)
+
     async def test_connect_args_and_fetchfields(self):
         fake = FakeIB()
         with patch.object(module, "IB", return_value=fake):
@@ -276,6 +302,19 @@ class AccountStateTests(unittest.IsolatedAsyncioTestCase):
         st = await conn.account_state()
         self.assertEqual(st.cash, 88.0)
 
+    async def test_refresh_account_state_requests_fresh_values_and_positions(self):
+        fake = FakeIB()
+        conn = make_conn(fake, account_values=[
+            av("CashBalance", "88.0"), av("NetLiquidation", "100.0"),
+        ], raw_positions=[pos("STK", "SPY", 1)], manage=True)
+
+        state = await conn.refresh_account_state()
+
+        self.assertEqual(state.cash, 88.0)
+        self.assertEqual(state.positions[0].quantity, 1)
+        self.assertEqual(fake.account_update_multi_calls, ["U123456"])
+        self.assertEqual(fake.positions_requests, 1)
+
     async def test_no_cash_reported_is_error(self):
         fake = FakeIB()
         conn = make_conn(fake, account_values=[av("NetLiquidation", "10.0")], manage=True)
@@ -393,6 +432,21 @@ class OrderTests(unittest.IsolatedAsyncioTestCase):
             await conn.place(OrderRequest("SPY", Side.SELL, 0.5, None, "r"))
         self.assertEqual(len(fake.place_calls), 0)
 
+    async def test_broker_placement_error_preserves_code_and_message(self):
+        fake = FakeIB()
+        conn = make_conn(fake, manage=True)
+        conn._contracts = {"SPY": NS(symbol="SPY")}
+
+        def reject(_contract, _order):
+            raise RequestError(1, 201, "Order rejected")
+
+        fake.placeOrder = reject
+        with self.assertRaises(OrderPlacementError) as captured:
+            await conn.place(OrderRequest("SPY", Side.BUY, 8, 603.10, "r"))
+
+        self.assertEqual(captured.exception.code, 201)
+        self.assertEqual(captured.exception.message, "Order rejected")
+
     async def test_status_mapping_unknown_is_working(self):
         fake = FakeIB()
         conn = make_conn(fake, manage=True)
@@ -412,6 +466,73 @@ class OrderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(st[0].status, OrderStatus.REJECTED)
             else:
                 self.assertIs(st[0].status, OrderStatus.WORKING)
+            self.assertEqual(st[0].broker_status, status)
+
+    async def test_order_state_preserves_broker_error_code_and_message(self):
+        fake = FakeIB()
+        conn = make_conn(fake, manage=True)
+        conn._contracts = {"SPY": NS(symbol="SPY")}
+        handle = await conn.place(OrderRequest("SPY", Side.BUY, 8, 603.10, "r"))
+        trade = fake.trades[handle]
+        trade.orderStatus.status = "Inactive"
+        trade.log.append(logentry("Order rejected", 201))
+
+        state = (await conn.order_states([handle]))[0]
+
+        self.assertEqual(state.broker_status, "Inactive")
+        self.assertEqual(state.broker_error_code, 201)
+        self.assertEqual(state.broker_error_message, "Order rejected")
+
+    async def test_order_state_preserves_sell_diagnostics(self):
+        fake = FakeIB()
+        conn = make_conn(fake, manage=True)
+        conn._contracts = {"SPY": NS(symbol="SPY")}
+        handle = await conn.place(OrderRequest("SPY", Side.SELL, 8, None, "r"))
+        trade = fake.trades[handle]
+        trade.orderStatus.remaining = 5
+        trade.orderStatus.whyHeld = "  locate pending  "
+        trade.orderStatus.mktCapPrice = 601.25
+
+        state = (await conn.order_states([handle]))[0]
+
+        self.assertEqual(state.remaining_quantity, 5)
+        self.assertEqual(state.hold_reason, "locate pending")
+        self.assertEqual(state.market_cap_price, 601.25)
+
+    async def test_order_state_normalizes_blank_and_invalid_sell_diagnostics(self):
+        fake = FakeIB()
+        conn = make_conn(fake, manage=True)
+        conn._contracts = {"SPY": NS(symbol="SPY")}
+        handle = await conn.place(OrderRequest("SPY", Side.SELL, 8, None, "r"))
+        trade = fake.trades[handle]
+
+        cases = (
+            (0, "", 0, 0.0, None, None),
+            ("bad", "   ", float("nan"), None, None, None),
+            (-1, None, float("inf"), None, None, None),
+        )
+        for (
+            remaining,
+            why_held,
+            market_cap_price,
+            expected_remaining,
+            expected_hold,
+            expected_price,
+        ) in cases:
+            with self.subTest(
+                remaining=remaining,
+                why_held=why_held,
+                market_cap_price=market_cap_price,
+            ):
+                trade.orderStatus.remaining = remaining
+                trade.orderStatus.whyHeld = why_held
+                trade.orderStatus.mktCapPrice = market_cap_price
+
+                state = (await conn.order_states([handle]))[0]
+
+                self.assertEqual(state.remaining_quantity, expected_remaining)
+                self.assertEqual(state.hold_reason, expected_hold)
+                self.assertEqual(state.market_cap_price, expected_price)
 
     async def test_working_orders_own_vs_foreign(self):
         fake = FakeIB()

@@ -1,0 +1,53 @@
+{% import "components.html" as ui %}
+{% set current_path = request.url.path if request is defined else '' %}
+{% set authenticated_shell = csrf_token and current_path != '/login' %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light">
+  <title>{% block title %}Zehnlabs Rebalancer{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16x16.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/dashboard.css?v={{ dashboard_css_version }}">
+</head>
+<body class="{% if not authenticated_shell %}auth-layout{% endif %}">
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<header class="app-header">
+  <div class="app-header__inner">
+    <a class="brand" href="{{ '/' if authenticated_shell else '/login' }}" aria-label="Zehnlabs Rebalancer home">
+      <img class="brand__logo" src="/static/zehnlabs-logo.png" alt="Zehnlabs" width="188" height="33">
+      <span class="brand__divider" aria-hidden="true"></span>
+      <span class="brand__product">Rebalancer</span>
+    </a>
+    {% if authenticated_shell %}
+    <nav class="primary-nav" aria-label="Primary navigation">
+      <a href="/"{% if current_path == '/' %} aria-current="page"{% endif %}>Overview</a>
+      <a href="/accounts"{% if current_path.startswith('/accounts') %} aria-current="page"{% endif %}>Accounts</a>
+      <a href="/work"{% if current_path.startswith('/work') %} aria-current="page"{% endif %}>Activity</a>
+      <a href="/runs"{% if current_path.startswith('/runs') %} aria-current="page"{% endif %}>Runs</a>
+    </nav>
+    <div class="app-header__actions">
+      {{ ui.mode_badge(mode) }}
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="quiet-button" type="submit">Log out</button>
+      </form>
+    </div>
+    {% else %}
+    <div class="app-header__actions">{{ ui.mode_badge(mode) }}</div>
+    {% endif %}
+  </div>
+</header>
+<main id="main-content" class="page-shell" tabindex="-1">{% block content %}{% endblock %}</main>
+{% if authenticated_shell %}
+<footer class="app-footer">
+  <div class="app-footer__inner"><span>Zehnlabs Rebalancer</span><span>Times shown in America/New_York</span></div>
+</footer>
+{% endif %}
+</body>
+</html>

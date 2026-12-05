@@ -126,7 +126,12 @@ class OrderState:
     status: OrderStatus
     filled_quantity: float
     average_fill_price: Optional[float] = None
-    message: Optional[str] = None
+    broker_status: str = ""
+    broker_error_code: Optional[int] = None
+    broker_error_message: Optional[str] = None
+    remaining_quantity: Optional[float] = None
+    hold_reason: Optional[str] = None
+    market_cap_price: Optional[float] = None
 
 
 @dataclass(frozen=True)

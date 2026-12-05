@@ -32,6 +32,10 @@ class BrokerConnection(ABC):
         """Current cash, net liquidation and positions. Raises AccountDataError."""
 
     @abstractmethod
+    async def refresh_account_state(self) -> AccountState:
+        """Explicitly refresh cash and positions, then return the fresh Account state."""
+
+    @abstractmethod
     async def quotes(self, symbols: Collection[str]) -> dict[str, Quote]:
         """Current quotes for the requested symbols. Raises PricingError."""
 

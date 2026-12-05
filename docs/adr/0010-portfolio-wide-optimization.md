@@ -9,6 +9,9 @@ buys and sells change only whole shares.
 Cash feasibility uses conservative prices: sell references in the initial model
 and buy limits in both models. The fixed reserve from the start-of-run value remains
 outside strategy capital. Money coefficients use integer $0.0001 ticks.
+HiGHS scales its internal bounds by a power of two near the tick-to-dollar
+conversion. This keeps large monetary bounds numerically tractable across
+the optimization stages while preserving the discrete share units.
 
 Ties are resolved without accepting greater total drift: first minimize total drift,
 then each symbol's drift in target-weight-descending and symbol-ascending order,
@@ -21,6 +24,7 @@ complete, a buy-only model uses actual conservative cash, remaining holdings, fr
 quotes, and the same reserve. Preview follows the same shape with simulated sell
 proceeds.
 
+Each tie-break starts with the preceding stage's feasible solution.
 Every lexicographic stage must be proven optimal by both PuLP and native HiGHS.
 Timeouts, limits, unavailable solvers, numerical failures, unsafe coefficients, or
 failed result postconditions produce `OPTIMIZATION_FAILED` and no orders from that

@@ -1,0 +1,55 @@
+{% macro mode_badge(mode) -%}
+{% set normalized = mode|lower %}
+<span class="mode-badge mode-badge--{{ normalized }}" aria-label="Trading mode: {{ normalized|upper }}">
+  <span class="mode-badge__mark" aria-hidden="true"></span>{{ normalized|upper }}
+</span>
+{%- endmacro %}
+
+{% macro status_label(value) -%}
+{%- set label = value.value if value.value is defined else value -%}
+{%- set normalized = label|lower|replace(' ', '_') -%}
+{{- 'Completed' if normalized == 'terminal' else label -}}
+{%- endmacro %}
+
+{% macro status_badge(value) -%}
+{% set label = value.value if value.value is defined else value %}
+{% set normalized = label|lower|replace(' ', '_') %}
+{% set tone = 'success' if normalized in ['ready', 'configured', 'passed', 'succeeded', 'previewed'] else 'warning' if normalized in ['checking', 'pending', 'queued', 'running', 'in_progress', 'unverified', 'unknown', 'degraded', 'scheduled', 'market_closed'] else 'danger' if normalized in ['missing', 'rejected', 'unavailable', 'failed', 'interrupted'] else 'neutral' %}
+<span class="status-badge status-badge--{{ tone }}" data-status="{{ normalized }}">
+  <span class="status-badge__mark" aria-hidden="true"></span>{{ status_label(value)|replace('_', ' ')|title }}
+</span>
+{%- endmacro %}
+
+{% macro label_badge(value, tone='neutral') -%}
+<span class="label-badge label-badge--{{ tone }}">{{ value|replace('_', ' ')|title }}</span>
+{%- endmacro %}
+
+{% macro page_header(eyebrow, title, description) -%}
+<div class="page-header">
+  <div class="page-header__copy">
+    {% if eyebrow %}<p class="eyebrow">{{ eyebrow }}</p>{% endif %}
+    <h1>{{ title }}</h1>
+    {% if description %}<p class="page-header__description">{{ description }}</p>{% endif %}
+  </div>
+  {% if caller is defined %}<div class="page-header__actions">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro alert(kind, title) -%}
+<div class="alert alert--{{ kind }}" role="{{ 'alert' if kind == 'error' else 'status' }}">
+  <span class="alert__icon" aria-hidden="true"></span>
+  <div class="alert__content">
+    {% if title %}<strong class="alert__title">{{ title }}</strong>{% endif %}
+    <div class="alert__body">{{ caller() }}</div>
+  </div>
+</div>
+{%- endmacro %}
+
+{% macro empty_state(title, description) -%}
+<div class="empty-state">
+  <span class="empty-state__icon" aria-hidden="true"></span>
+  <h3>{{ title }}</h3>
+  <p>{{ description }}</p>
+  {% if caller is defined %}<div class="empty-state__action">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}

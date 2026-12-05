@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Activity · Zehnlabs Rebalancer{% endblock %}
+{% block content %}
+{% call ui.page_header('Account actions', 'Activity', 'Review previews and rebalances that are scheduled, in progress, or recently completed.') %}
+  {% if items %}
+  <a class="button button--secondary" href="/accounts">View accounts</a>
+  {% endif %}
+{% endcall %}
+
+{% if items %}
+<div class="table-shell" role="region" tabindex="0" aria-label="Account activity table">
+  <table class="data-table">
+    <caption class="visually-hidden">Account actions ordered by execution time</caption>
+    <thead><tr><th scope="col">Account</th><th scope="col">Action</th><th scope="col">Trigger</th><th scope="col">Status</th><th scope="col">Scheduled time</th></tr></thead>
+    <tbody>
+    {% for item in items %}
+      <tr>
+        <td><a href="/work/{{ item.work_id }}">{{ item.account_id }}</a></td>
+        <td>{{ ui.label_badge(item.action) }}</td>
+        <td>{{ item.source|action_source }}</td>
+        <td>{{ ui.status_badge(item.status|action_status(item.source)) }}</td>
+        <td><time datetime="{{ item.execute_at }}">{{ item.execute_at|dashboard_time }}</time></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="panel">
+  {% call ui.empty_state('No activity yet', 'Preview or rebalance an enabled account to see it here.') %}
+    <a class="button" href="/accounts">View accounts</a>
+  {% endcall %}
+</div>
+{% endif %}
+{% endblock %}

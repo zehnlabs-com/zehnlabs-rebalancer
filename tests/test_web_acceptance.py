@@ -1,0 +1,2311 @@
+"""Dashboard acceptance coverage for the Railway implementation specification."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+from app.accounts import AccountConfig, AccountRegistry, export_accounts_yaml, parse_accounts_yaml
+from app.allocations import StrategyCatalogEntry
+from app.application import RebalancerApplication
+from app.results import (
+    AccountRunResult,
+    BuyAcknowledgement,
+    BuyOrderResult,
+    ExecutionStage,
+    ExecutedOrder,
+    FailureReason,
+    NoteOut,
+    PlannedOrderOut,
+    RecordedAllocation,
+    RunMode,
+    RunOutcome,
+    RunRecord,
+    RunSource,
+    WorkAction,
+)
+from app.services.account_manager import (
+    AccountAddAvailability,
+    AccountSaveResult,
+    DiscoveryResult,
+    ExternalReadiness,
+    ReadinessState,
+)
+from app.services.strategy_executor import ExecutionDecision
+from app.services.work_manager import WorkManager
+from app.presentation import format_dashboard_time
+from app.settings import RuntimeSettings
+from app.state.models import (
+    RunStart,
+    WebSession,
+    WorkItem,
+    WorkRunStart,
+    WorkSource,
+    WorkStatus,
+    utc_now_text,
+)
+from app.state.sqlite import SQLiteState
+from app.web.app import create_web_app
+from app.web.auth import AuthenticationService, COOKIE_NAME
+
+
+PASSWORD = "safe-dashboard-password-123"
+ORIGIN = "https://testserver"
+ACCOUNT_ID = "U300001"
+
+
+def _hidden(response, name: str) -> str:
+    match = re.search(rf'name="{name}" value="([^"]+)"', response.text)
+    if match is None:
+        raise AssertionError(f"missing hidden field {name!r}")
+    return match.group(1)
+
+
+def _request(*, peer: str, headers: list[tuple[bytes, bytes]]) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "https",
+            "path": "/login",
+            "raw_path": b"/login",
+            "query_string": b"",
+            "root_path": "",
+            "server": ("testserver", 443),
+            "client": (peer, 12345),
+            "headers": headers,
+        }
+    )
+
+
+class FakeClock:
+    def __init__(self, *, market_open: bool = True):
+        self.current = datetime.now(timezone.utc) + timedelta(minutes=1)
+        self.market_open = market_open
+
+    def now(self) -> datetime:
+        return self.current
+
+    def is_open(self, _now: datetime | None = None) -> bool:
+        return self.market_open
+
+    def next_scheduled_run(self, now: datetime | None = None) -> datetime:
+        return (now or self.current) + timedelta(days=1)
+
+    def scheduled_time_has_passed(self, _now: datetime | None = None) -> bool:
+        return True
+
+
+class FakeSubscriber:
+    def __init__(self):
+        self.status_calls = 0
+
+    async def get_status(self):
+        self.status_calls += 1
+        return {"ably_connected": False}
+
+
+class FakeAccountManager:
+    def __init__(
+        self,
+        *,
+        state: SQLiteState,
+        settings: RuntimeSettings,
+        registry: AccountRegistry,
+    ):
+        self.state = state
+        self.settings = settings
+        self.registry = registry
+        self.subscriber = FakeSubscriber()
+        self.degraded_error = None
+        self.discovery_calls = 0
+        self.catalog_refresh_calls = 0
+        self.discovery_error: Exception | None = None
+        self.save_error: Exception | None = None
+        self._login_discovery: DiscoveryResult | None = None
+        self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
+        self.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.UNVERIFIED,
+            message="Gateway connectivity and authentication have not been verified.",
+        )
+        self.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.UNVERIFIED,
+            message="Zehnlabs API-key access has not been verified.",
+        )
+
+    async def subscriber_status(self):
+        return SimpleNamespace(ably_connected=False)
+
+    def begin_readiness_refresh(self) -> bool:
+        if (
+            self.gateway_readiness.state == ReadinessState.CHECKING
+            or self.zehnlabs_readiness.state == ReadinessState.CHECKING
+        ):
+            return False
+        self._login_discovery = None
+        self.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.CHECKING,
+            message="Checking Gateway connectivity and authentication.",
+        )
+        self.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.CHECKING,
+            message="Checking Zehnlabs API-key access.",
+        )
+        return True
+
+    async def refresh_readiness(self) -> None:
+        self.discovery_calls += 1
+        self._login_discovery = None
+        if self.discovery_error is not None:
+            self.gateway_readiness = ExternalReadiness(
+                state=ReadinessState.UNAVAILABLE,
+                message="Gateway readiness could not be determined.",
+            )
+            self.zehnlabs_readiness = ExternalReadiness(
+                state=ReadinessState.UNAVAILABLE,
+                message="Zehnlabs readiness could not be determined.",
+            )
+            return
+        self.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+        )
+        self.zehnlabs_readiness = ExternalReadiness(
+            state=(
+                ReadinessState.READY
+                if self.settings.zehnlabs_api_key.strip()
+                else ReadinessState.MISSING
+            ),
+            message=(
+                "Zehnlabs API-key access is verified."
+                if self.settings.zehnlabs_api_key.strip()
+                else "Zehnlabs API key is missing."
+            ),
+        )
+        if self.settings.zehnlabs_api_key.strip():
+            self._strategy_catalog = (
+                StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
+                StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
+            )
+            self._login_discovery = DiscoveryResult(
+                accounts=(ACCOUNT_ID,),
+                strategies=self._strategy_catalog,
+                replacement_sets=(),
+            )
+
+    def login_discovery(self) -> DiscoveryResult | None:
+        return self._login_discovery
+
+    def account_add_availability(self) -> AccountAddAvailability:
+        if self._login_discovery is None:
+            checking = (
+                self.gateway_readiness.state == ReadinessState.CHECKING
+                or self.zehnlabs_readiness.state == ReadinessState.CHECKING
+            )
+            return AccountAddAvailability(
+                enabled=False,
+                checking=checking,
+                message=(
+                    "Checking for accounts to add."
+                    if checking
+                    else "Account discovery is unavailable. Log out and back in to retry."
+                ),
+            )
+        stored = {
+            account.account_id
+            for account in self.state.list_accounts(self.settings.trading_mode)
+        }
+        if not self._login_discovery.strategies:
+            return AccountAddAvailability(
+                enabled=False,
+                checking=False,
+                message="No Strategies are available to assign.",
+            )
+        enabled = bool(set(self._login_discovery.accounts) - stored)
+        return AccountAddAvailability(
+            enabled=enabled,
+            checking=False,
+            message=(
+                "Accounts discovered at login are available to add."
+                if enabled
+                else "No accounts available to add."
+            ),
+        )
+
+    async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
+        self.catalog_refresh_calls += 1
+        self._strategy_catalog = (
+            StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
+            StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
+        )
+        return self._strategy_catalog
+
+    def strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
+        return self._strategy_catalog
+
+    async def save(self, accounts) -> AccountSaveResult:
+        if self.save_error is not None:
+            raise self.save_error
+        candidate = list(accounts)
+        self.state.replace_accounts(self.settings.trading_mode, candidate)
+        self.registry.refresh(candidate, self.settings.trading_mode)
+        return AccountSaveResult(accounts=tuple(candidate))
+
+    async def import_yaml(self, document: str) -> AccountSaveResult:
+        accounts = parse_accounts_yaml(document)
+        self.state.replace_all_accounts(accounts)
+        self.registry.refresh(accounts, self.settings.trading_mode)
+        return AccountSaveResult(accounts=tuple(accounts))
+
+    def export_yaml(self) -> str:
+        return export_accounts_yaml(self.state.list_accounts())
+
+
+class FakeExecutor:
+    def __init__(self):
+        self.accepting = True
+        self.critical_storage_error = None
+        self.broker_calls = 0
+        self.place_calls = 0
+        self.cancel_calls = 0
+        self.execution_calls: list[tuple[str, tuple[RunStart, ...]]] = []
+        self.postprocessed: list[AccountRunResult] = []
+        self.running: set[str] = set()
+
+    def try_accept(self, strategy: str) -> ExecutionDecision:
+        if not self.accepting:
+            return ExecutionDecision.STORAGE_UNAVAILABLE
+        if strategy in self.running:
+            return ExecutionDecision.BUSY
+        self.running.add(strategy)
+        return ExecutionDecision.ACCEPTED
+
+    def release(self, strategy: str) -> None:
+        self.running.discard(strategy)
+
+    def build_starts(
+        self,
+        accounts,
+        mode: RunMode,
+        source: RunSource,
+        *,
+        batch_id: str | None = None,
+        requested_at: str | None = None,
+    ) -> list[RunStart]:
+        return [
+            RunStart(
+                run_id=f"acceptance-{account.account_id}-{uuid4()}",
+                batch_id=batch_id or str(uuid4()),
+                account=account,
+                trading_mode=account.type,
+                run_mode=mode,
+                source=source,
+                requested_at=requested_at or utc_now_text(datetime.now(timezone.utc)),
+            )
+            for account in accounts
+        ]
+
+    def static_result(
+        self,
+        start: RunStart,
+        outcome: RunOutcome,
+        *,
+        reason: FailureReason | None = None,
+        error: str | None = None,
+        execution_stage: ExecutionStage | None = None,
+    ) -> AccountRunResult:
+        finished_at = utc_now_text(datetime.now(timezone.utc))
+        record = RunRecord(
+            run_id=start.run_id,
+            account_id=start.account.account_id,
+            strategy_name=start.account.strategy_name,
+            mode=start.run_mode,
+            source=start.source,
+            started_at=finished_at,
+            finished_at=finished_at,
+            outcome=outcome,
+            failure_reason=reason,
+            error_message=error,
+            execution_stage=execution_stage,
+        )
+        return AccountRunResult(
+            run_id=start.run_id,
+            account_id=start.account.account_id,
+            strategy_name=start.account.strategy_name,
+            mode=start.run_mode,
+            source=start.source,
+            outcome=outcome,
+            failure_reason=reason,
+            error_message=error,
+            record=record,
+        )
+
+    async def execute_reserved(
+        self, strategy: str, starts: list[RunStart]
+    ) -> list[AccountRunResult]:
+        captured = tuple(starts)
+        self.execution_calls.append((strategy, captured))
+        self.broker_calls += 1
+        if starts and starts[0].run_mode == RunMode.LIVE:
+            self.place_calls += len(starts)
+        return [
+            self.static_result(
+                start,
+                (
+                    RunOutcome.PREVIEWED
+                    if start.run_mode == RunMode.PREVIEW
+                    else RunOutcome.SUCCEEDED
+                ),
+            )
+            for start in starts
+        ]
+
+    async def postprocess(
+        self, result: AccountRunResult, *, retry_decision=None
+    ) -> None:
+        self.postprocessed.append(result)
+
+    def record_storage_failure(self, _exc: BaseException) -> None:
+        self.accepting = False
+
+    def stop_accepting(self) -> None:
+        self.accepting = False
+
+
+class DashboardHarness:
+    def __init__(
+        self,
+        *,
+        trading_mode: str = "paper",
+        include_account: bool = True,
+        market_open: bool = True,
+        railway_environment_id: str = "",
+        zehnlabs_api_key: str = "",
+        user_notifications_enabled: bool = False,
+        user_notifications_channel: str = "",
+    ):
+        self.temp = tempfile.TemporaryDirectory()
+        self.state = SQLiteState(Path(self.temp.name) / "state.db")
+        self.state.initialize()
+        self.settings = RuntimeSettings(
+            trading_mode=trading_mode,
+            dashboard_admin_password=PASSWORD,
+            railway_environment_id=railway_environment_id,
+            zehnlabs_api_key=zehnlabs_api_key,
+            user_notifications_enabled=user_notifications_enabled,
+            user_notifications_channel=user_notifications_channel,
+        )
+        self.account = AccountConfig(
+            account_id=ACCOUNT_ID,
+            type=trading_mode,
+            enabled=True,
+            strategy_name="strategy-one",
+        )
+        if include_account:
+            self.state.replace_accounts(trading_mode, [self.account])
+        self.registry = AccountRegistry.from_accounts(
+            self.state.list_accounts(trading_mode), trading_mode
+        )
+        self.clock = FakeClock(market_open=market_open)
+        self.executor = FakeExecutor()
+        self.work = WorkManager(
+            state=self.state,
+            registry=self.registry,
+            settings=self.settings,
+            clock=self.clock,
+            executor=self.executor,
+        )
+        self.accounts = FakeAccountManager(
+            state=self.state,
+            settings=self.settings,
+            registry=self.registry,
+        )
+        self.application = RebalancerApplication(
+            settings=self.settings,
+            state=self.state,
+            accounts=self.accounts,
+            work=self.work,
+            executor=self.executor,
+        )
+        self.auth = AuthenticationService(self.state, self.settings)
+        self.web = create_web_app(self.application, self.auth)
+        self.clients: list[TestClient] = []
+
+    def client(self) -> TestClient:
+        client = TestClient(self.web, base_url=ORIGIN)
+        self.clients.append(client)
+        return client
+
+    def login(self, client: TestClient | None = None) -> tuple[TestClient, str]:
+        active = client or self.client()
+        login = active.get("/login")
+        response = active.post(
+            "/login",
+            data={
+                "username": "admin",
+                "password": PASSWORD,
+                "csrf_token": _hidden(login, "csrf_token"),
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        if response.status_code != 303:
+            raise AssertionError(response.text)
+        page = active.get("/accounts")
+        return active, _hidden(page, "csrf_token")
+
+    def record_successful_preview(
+        self,
+        account: AccountConfig | None = None,
+        *,
+        run_id: str | None = None,
+    ) -> str:
+        selected = account or self.account
+        requested = self.clock.now() + timedelta(seconds=1)
+        started = utc_now_text(requested)
+        finished = utc_now_text(requested + timedelta(seconds=1))
+        selected_run_id = run_id or f"acceptance-preview-{selected.account_id}"
+        start = RunStart(
+            run_id=selected_run_id,
+            batch_id="acceptance-preview-batch",
+            account=selected,
+            trading_mode=selected.type,
+            run_mode=RunMode.PREVIEW,
+            source=RunSource.INITIAL,
+            requested_at=started,
+        )
+        self.state.start_runs([start])
+        record = RunRecord(
+            run_id=selected_run_id,
+            account_id=selected.account_id,
+            strategy_name=selected.strategy_name,
+            mode=RunMode.PREVIEW,
+            source=RunSource.INITIAL,
+            started_at=started,
+            finished_at=finished,
+            outcome=RunOutcome.PREVIEWED,
+        )
+        self.state.finish_run(
+            AccountRunResult(
+                run_id=selected_run_id,
+                account_id=selected.account_id,
+                strategy_name=selected.strategy_name,
+                mode=RunMode.PREVIEW,
+                source=RunSource.INITIAL,
+                outcome=RunOutcome.PREVIEWED,
+                record=record,
+            )
+        )
+        return selected_run_id
+
+    def close(self) -> None:
+        for client in self.clients:
+            client.close()
+        self.temp.cleanup()
+
+
+class DashboardRouteAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.harness = DashboardHarness()
+
+    def tearDown(self):
+        self.harness.close()
+
+    def test_route_authentication_and_method_contract(self):
+        client = self.harness.client()
+        self.assertEqual(client.get("/healthz").status_code, 200)
+        self.assertEqual(client.get("/login").status_code, 200)
+
+        protected_gets = (
+            "/",
+            "/readiness",
+            "/onboarding",
+            "/accounts",
+            "/accounts/add",
+            "/accounts/add-action",
+            f"/accounts/{ACCOUNT_ID}/preview",
+            f"/accounts/{ACCOUNT_ID}/rebalance",
+            f"/accounts/{ACCOUNT_ID}/schedule",
+            f"/accounts/{ACCOUNT_ID}/remove",
+            f"/accounts/{ACCOUNT_ID}/edit",
+            "/accounts/export",
+            f"/accounts/{ACCOUNT_ID}/remove",
+            "/work",
+            "/work/submissions/not-a-submission-id",
+            "/work/not-a-work-id",
+            "/runs",
+            "/runs/not-a-run-id",
+        )
+        for path in protected_gets:
+            with self.subTest(path=path):
+                response = client.get(path, follow_redirects=False)
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(response.headers["location"], "/login")
+
+        protected_posts = (
+            "/logout",
+            "/onboarding/save",
+            "/onboarding/preview",
+            "/onboarding/finish",
+            "/accounts/save",
+            "/accounts/import",
+            f"/accounts/{ACCOUNT_ID}/remove",
+            f"/accounts/{ACCOUNT_ID}/preview",
+            f"/accounts/{ACCOUNT_ID}/rebalance",
+            f"/accounts/{ACCOUNT_ID}/schedule",
+            "/work/not-a-work-id/cancel",
+        )
+        for path in protected_posts:
+            with self.subTest(path=path):
+                self.assertEqual(client.post(path, follow_redirects=False).status_code, 403)
+
+        self.harness.login(client)
+        for method, path in (
+            ("GET", "/logout"),
+            ("POST", "/healthz"),
+            ("POST", "/accounts"),
+            ("POST", "/work"),
+            ("POST", "/runs"),
+        ):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(client.request(method, path).status_code, 405)
+
+        for removed_path in ("/onboarding/discover", "/accounts/discover"):
+            with self.subTest(removed_path=removed_path):
+                self.assertEqual(client.post(removed_path).status_code, 404)
+
+    def test_authenticated_html_security_headers_and_no_cors(self):
+        client, _ = self.harness.login()
+        response = client.get("/accounts", headers={"Origin": "https://attacker.invalid"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(response.headers["x-frame-options"], "DENY")
+        self.assertEqual(response.headers["referrer-policy"], "same-origin")
+        self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
+        self.assertIn("camera=()", response.headers["permissions-policy"])
+        self.assertNotIn("access-control-allow-origin", response.headers)
+        status = client.get("/")
+        self.assertIn("Gateway", status.text)
+        self.assertIn("Zehnlabs", status.text)
+        self.assertIn("Strategy signals", status.text)
+        self.assertNotIn("Ably", status.text)
+        self.assertIn("New requests can be submitted", status.text)
+        self.assertNotIn("Submissions are available", status.text)
+
+    def test_successful_login_refreshes_external_readiness(self):
+        self.harness.login()
+
+        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+
+    def test_failed_login_does_not_refresh_external_readiness(self):
+        client = self.harness.client()
+        login = client.get("/login")
+
+        response = client.post(
+            "/login",
+            data={
+                "username": "admin",
+                "password": "wrong-password",
+                "csrf_token": _hidden(login, "csrf_token"),
+            },
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.harness.accounts.discovery_calls, 0)
+
+    def test_readiness_refresh_failure_does_not_block_successful_login(self):
+        self.harness.accounts.discovery_error = RuntimeError("synthetic outage")
+
+        client, _ = self.harness.login()
+
+        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+        self.assertEqual(client.get("/").status_code, 200)
+        accounts = client.get("/accounts")
+        self.assertIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            accounts.text,
+        )
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">'
+            'Account discovery is unavailable. Log out and back in to retry.</p>',
+            accounts.text,
+        )
+
+    def test_login_discovery_disables_add_when_every_account_is_saved(self):
+        self.harness.close()
+        self.harness = DashboardHarness(zehnlabs_api_key="synthetic-key")
+        client, _ = self.harness.login()
+
+        accounts = client.get("/accounts")
+
+        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+        self.assertIn('title="No accounts available to add."', accounts.text)
+        self.assertRegex(
+            accounts.text,
+            r'<div class="page-header__actions">\s*<div id="account-add-control">\s*<span[^>]*>\s*'
+            r'<button type="button" aria-describedby="account-add-message" disabled>Add</button>\s*</span>\s*'
+            r'</div>\s*</div>\s*</div>\s*<div id="account-add-status"[^>]*aria-live="polite"[^>]*>\s*'
+            r'<p id="account-add-message" class="small muted">No accounts available to add\.</p>'
+            r'(?s:.*?)<div class="account-list">',
+        )
+
+        self.harness.state.replace_accounts("paper", [])
+        accounts = client.get("/accounts")
+        self.assertNotIn('id="account-add-message"', accounts.text)
+        self.assertIn('href="/accounts/add">Add</a>', accounts.text)
+
+    def test_overview_and_add_use_only_the_login_discovery_result(self):
+        self.harness.close()
+        self.harness = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
+        client, _ = self.harness.login()
+        discovery_calls = self.harness.accounts.discovery_calls
+
+        overview = client.get("/")
+        accounts = client.get("/accounts")
+        add = client.get("/accounts/add")
+
+        self.assertIn('<a class="button" href="/accounts">Add accounts</a>', overview.text)
+        self.assertIn('<span class="metric-card__label">Activity</span>', overview.text)
+        self.assertNotIn("/accounts/discover", overview.text)
+        self.assertIn('href="/accounts/add">Add</a>', accounts.text)
+        self.assertEqual(add.status_code, 200)
+        self.assertIn('<button type="submit">Save</button>', add.text)
+        self.assertEqual(self.harness.accounts.discovery_calls, discovery_calls)
+
+    def test_accounts_add_action_updates_when_login_discovery_finishes(self):
+        self.harness.close()
+        self.harness = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
+        client, _ = self.harness.login()
+        self.harness.accounts.begin_readiness_refresh()
+
+        checking = client.get("/accounts")
+        self.assertIn('data-checking="true"', checking.text)
+        self.assertIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            checking.text,
+        )
+        self.assertIn("/static/fragment_poll.js?v=", checking.text)
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">Checking for accounts to add.</p>',
+            checking.text,
+        )
+
+        asyncio.run(self.harness.accounts.refresh_readiness())
+        available = client.get("/accounts/add-action")
+
+        self.assertIn('data-checking="false"', available.text)
+        self.assertIn('href="/accounts/add">Add</a>', available.text)
+        self.assertIn('id="account-add-status"', available.text)
+        self.assertIn('id="account-add-control"', available.text)
+        self.assertNotIn('<h1>', available.text)
+        self.assertIn('class="visually-hidden">Accounts discovered at login are available to add.', available.text)
+        self.assertNotIn('id="account-add-message"', available.text)
+
+        self.harness.accounts._login_discovery = DiscoveryResult(
+            accounts=(ACCOUNT_ID,),
+            strategies=(),
+            replacement_sets=(),
+        )
+        unavailable = client.get("/accounts/add-action")
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">No Strategies are available to assign.</p>',
+            unavailable.text,
+        )
+
+    def test_readiness_states_are_specific_and_safe(self):
+        client, _ = self.harness.login()
+        initial = client.get("/")
+        self.assertIn('data-status="ready"', initial.text)
+        self.assertIn('data-status="unverified"', initial.text)
+        self.assertIn("Zehnlabs API key is missing", initial.text)
+
+        self.harness.accounts.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.UNAVAILABLE,
+            message="IBKR Gateway is unreachable or unauthenticated.",
+        )
+        self.harness.accounts.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.REJECTED,
+            message="Zehnlabs rejected the configured API key.",
+        )
+        self.harness.accounts.degraded_error = (
+            "Signal subscriptions are unavailable. The service will retry automatically."
+        )
+        response = client.get("/")
+        self.assertNotIn('data-status="unavailable"', response.text)
+        self.assertNotIn('data-status="rejected"', response.text)
+        self.assertGreaterEqual(response.text.count('data-status="unknown"'), 2)
+        self.assertIn('data-status="unverified"', response.text)
+        self.assertIn("unreachable or unauthenticated", response.text)
+        self.assertIn("configured API key", response.text)
+        self.assertNotIn("upstream-secret", response.text)
+        self.assertNotIn("SELECT *", response.text)
+
+    def test_readiness_checking_fragment_updates_to_terminal_display_states(self):
+        client, _ = self.harness.login()
+        self.harness.accounts.begin_readiness_refresh()
+
+        checking = client.get("/")
+
+        self.assertIn('data-checking="true"', checking.text)
+        self.assertEqual(checking.text.count('data-status="checking"'), 2)
+        self.assertIn("/static/fragment_poll.js?v=", checking.text)
+
+        self.harness.accounts.gateway_readiness = ExternalReadiness(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+        )
+        self.harness.accounts.zehnlabs_readiness = ExternalReadiness(
+            state=ReadinessState.UNAVAILABLE,
+            message="Zehnlabs connectivity could not be verified.",
+        )
+        terminal = client.get("/readiness")
+
+        self.assertIn('data-checking="false"', terminal.text)
+        self.assertIn('data-status="ready"', terminal.text)
+        self.assertIn('data-status="unknown"', terminal.text)
+        self.assertNotIn('data-status="unavailable"', terminal.text)
+
+    def test_notification_readiness_reports_configuration_without_exposing_channel(self):
+        secret_channel = "private-notification-topic-7c9f"
+        scenarios = (
+            (
+                False,
+                secret_channel,
+                "Disabled",
+                "Notifications are disabled.",
+            ),
+            (
+                True,
+                "   ",
+                "Misconfigured",
+                "Notifications are enabled, but no notification channel is configured.",
+            ),
+            (
+                True,
+                secret_channel,
+                "Configured",
+                "Notifications are configured. Delivery has not been verified.",
+            ),
+        )
+
+        for enabled, channel, state, message in scenarios:
+            with self.subTest(state=state):
+                harness = DashboardHarness(
+                    user_notifications_enabled=enabled,
+                    user_notifications_channel=channel,
+                )
+                try:
+                    client, _ = harness.login()
+                    response = client.get("/")
+
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn("Notifications", response.text)
+                    self.assertIn(state, response.text)
+                    self.assertIn(message, response.text)
+                    self.assertNotIn(secret_channel, response.text)
+                    if state == "Configured":
+                        self.assertIn(
+                            'class="status-badge status-badge--success" data-status="configured"',
+                            response.text,
+                        )
+                finally:
+                    harness.close()
+
+    def test_get_routes_do_not_mutate_domain_state_or_call_broker(self):
+        preview = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.PREVIEW, "purity-preview-token"
+        ).item
+        rebalance = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.REBALANCE, "purity-rebalance-token"
+        ).item
+        run_id = self.harness.record_successful_preview()
+        client, _ = self.harness.login()
+
+        before_accounts = [row.model_dump() for row in self.harness.state.list_accounts()]
+        before_work = [row.model_dump() for row in self.harness.state.list_work_items(limit=200)]
+        before_runs = [row.model_dump() for row in self.harness.state.list_runs(limit=200)]
+        before_broker_calls = self.harness.executor.broker_calls
+        before_discovery_calls = self.harness.accounts.discovery_calls
+
+        paths = (
+            "/",
+            "/readiness",
+            "/onboarding",
+            "/accounts",
+            "/accounts/add-action",
+            f"/accounts/{ACCOUNT_ID}/preview",
+            f"/accounts/{ACCOUNT_ID}/rebalance",
+            f"/accounts/{ACCOUNT_ID}/schedule",
+            f"/accounts/{ACCOUNT_ID}/edit",
+            "/accounts/export",
+            "/work",
+            f"/work/submissions/{preview.submission_id}",
+            f"/work/{preview.work_id}",
+            f"/work/{rebalance.work_id}",
+            "/runs",
+            f"/runs/{run_id}",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(client.get(path).status_code, 200)
+
+        self.assertEqual(
+            [row.model_dump() for row in self.harness.state.list_accounts()], before_accounts
+        )
+        self.assertEqual(
+            [row.model_dump() for row in self.harness.state.list_work_items(limit=200)],
+            before_work,
+        )
+        self.assertEqual(
+            [row.model_dump() for row in self.harness.state.list_runs(limit=200)], before_runs
+        )
+        self.assertEqual(self.harness.executor.broker_calls, before_broker_calls)
+        self.assertEqual(self.harness.accounts.discovery_calls, before_discovery_calls)
+
+    def test_edit_opens_locally_without_account_discovery(self):
+        client, _ = self.harness.login()
+        discovery_calls_after_login = self.harness.accounts.discovery_calls
+        self.harness.accounts.discovery_error = RuntimeError("synthetic outage")
+
+        edit = client.get(f"/accounts/{ACCOUNT_ID}/edit")
+
+        self.assertEqual(edit.status_code, 200)
+        self.assertIn('<button type="submit">Save</button>', edit.text)
+        self.assertIn("Strategy One", edit.text)
+        self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", edit.text)
+        self.assertEqual(
+            self.harness.accounts.discovery_calls, discovery_calls_after_login
+        )
+
+    def test_edit_can_change_to_another_available_strategy(self):
+        client, csrf_token = self.harness.login()
+
+        edit = client.get(f"/accounts/{ACCOUNT_ID}/edit")
+        saved = client.post(
+            "/accounts/save",
+            data={
+                "csrf_token": csrf_token,
+                "editable_account_id": ACCOUNT_ID,
+                f"strategy_{ACCOUNT_ID}": "strategy-two",
+                f"replacement_{ACCOUNT_ID}": "",
+                f"enabled_{ACCOUNT_ID}": "on",
+            },
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertIn('value="strategy-two"', edit.text)
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 1)
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(
+            self.harness.state.list_accounts("paper")[0].strategy_name,
+            "strategy-two",
+        )
+
+    def test_add_is_disabled_when_login_finds_no_new_accounts(self):
+        self.harness.close()
+        self.harness = DashboardHarness(zehnlabs_api_key="synthetic-key")
+        client, _ = self.harness.login()
+
+        accounts = client.get("/accounts")
+
+        self.assertIn(
+            '<p id="account-add-message" class="small muted">No accounts available to add.</p>',
+            accounts.text,
+        )
+        self.assertIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            accounts.text,
+        )
+
+    def test_cross_session_csrf_and_cross_origin_posts_create_no_work(self):
+        first, first_csrf = self.harness.login()
+        second, _ = self.harness.login()
+
+        response = second.post(
+            f"/accounts/{ACCOUNT_ID}/preview",
+            data={"csrf_token": first_csrf, "request_token": "cross-session-token"},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 403)
+
+        response = first.post(
+            f"/accounts/{ACCOUNT_ID}/preview",
+            data={"csrf_token": first_csrf, "request_token": "cross-origin-token"},
+            headers={"Origin": "https://attacker.invalid"},
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.harness.state.list_work_items(limit=200), [])
+
+    def test_onboarding_requires_accounts_and_a_current_successful_preview(self):
+        client, csrf_token = self.harness.login()
+        blocked = client.post(
+            "/onboarding/finish",
+            data={"csrf_token": csrf_token, "request_token": "finish-before-preview"},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(self.harness.state.list_work_items(limit=200), [])
+
+        self.harness.record_successful_preview()
+        csrf_token = _hidden(client.get("/onboarding"), "csrf_token")
+        accepted = client.post(
+            "/onboarding/finish",
+            data={"csrf_token": csrf_token, "request_token": "finish-after-preview"},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(accepted.status_code, 303)
+        work = self.harness.state.list_work_items(limit=200)
+        self.assertEqual(len(work), 1)
+        self.assertEqual(work[0].action, WorkAction.REBALANCE)
+        self.assertEqual(work[0].source, WorkSource.INITIAL)
+
+        empty = DashboardHarness(include_account=False)
+        try:
+            empty_client, empty_csrf = empty.login()
+            response = empty_client.post(
+                "/onboarding/finish",
+                data={"csrf_token": empty_csrf, "request_token": "empty-onboarding"},
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(empty.state.list_work_items(limit=200), [])
+        finally:
+            empty.close()
+
+    def test_onboarding_redirects_to_account_management(self):
+        client, _csrf_token = self.harness.login()
+        response = client.get("/onboarding", follow_redirects=False)
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/accounts")
+
+    def test_duplicate_submission_is_idempotent_or_links_to_existing_receipt(self):
+        client, csrf_token = self.harness.login()
+        first_confirmation = client.get(f"/accounts/{ACCOUNT_ID}/preview")
+        second_confirmation = client.get(f"/accounts/{ACCOUNT_ID}/preview")
+        first_token = _hidden(first_confirmation, "request_token")
+        second_token = _hidden(second_confirmation, "request_token")
+        self.assertNotEqual(first_token, second_token)
+
+        first = client.post(
+            f"/accounts/{ACCOUNT_ID}/preview",
+            data={"csrf_token": csrf_token, "request_token": first_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(first.status_code, 303)
+        receipt = first.headers["location"]
+
+        replay = client.post(
+            f"/accounts/{ACCOUNT_ID}/preview",
+            data={"csrf_token": csrf_token, "request_token": first_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(replay.status_code, 303)
+        self.assertEqual(replay.headers["location"], receipt)
+
+        conflict = client.post(
+            f"/accounts/{ACCOUNT_ID}/preview",
+            data={"csrf_token": csrf_token, "request_token": second_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(conflict.status_code, 409)
+        self.assertIn(receipt, conflict.text)
+        self.assertEqual(len(self.harness.state.list_work_items(limit=200)), 1)
+        asyncio.run(self.harness.work.dispatch_due())
+        self.assertEqual(len(self.harness.executor.execution_calls), 1)
+        self.assertEqual(self.harness.executor.place_calls, 0)
+        self.assertEqual(self.harness.executor.cancel_calls, 0)
+
+    def test_closed_market_rebalance_confirmation_and_receipt_are_scheduled(self):
+        closed = DashboardHarness(market_open=False)
+        try:
+            client, csrf_token = closed.login()
+            confirmation = client.get(f"/accounts/{ACCOUNT_ID}/rebalance")
+            expected_time = format_dashboard_time(
+                closed.clock.next_scheduled_run(closed.clock.now())
+            )
+            self.assertIn(expected_time, confirmation.text)
+            self.assertIn("next market open", confirmation.text)
+            self.assertIn(
+                "Rebalance will run at the the execution time shown below.",
+                confirmation.text,
+            )
+            self.assertEqual(confirmation.text.count("America/New_York"), 1)
+            submitted = client.post(
+                f"/accounts/{ACCOUNT_ID}/rebalance",
+                data={
+                    "csrf_token": csrf_token,
+                    "request_token": _hidden(confirmation, "request_token"),
+                },
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+            self.assertEqual(submitted.status_code, 303)
+            item = closed.state.list_work_items(limit=1)[0]
+            self.assertEqual(item.source, WorkSource.SCHEDULED)
+            receipt = client.get(submitted.headers["location"])
+            self.assertIn("Scheduled time", receipt.text)
+            self.assertIn(expected_time, receipt.text)
+            self.assertIn("next market open", receipt.text)
+        finally:
+            closed.close()
+
+    def test_preview_and_rebalance_coexist_with_durable_cancellation_receipt(self):
+        client, csrf_token = self.harness.login()
+        preview_token = _hidden(
+            client.get(f"/accounts/{ACCOUNT_ID}/preview"), "request_token"
+        )
+        rebalance_token = _hidden(
+            client.get(f"/accounts/{ACCOUNT_ID}/rebalance"), "request_token"
+        )
+        preview = client.post(
+            f"/accounts/{ACCOUNT_ID}/preview",
+            data={"csrf_token": csrf_token, "request_token": preview_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        rebalance = client.post(
+            f"/accounts/{ACCOUNT_ID}/rebalance",
+            data={"csrf_token": csrf_token, "request_token": rebalance_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual((preview.status_code, rebalance.status_code), (303, 303))
+        outstanding = self.harness.state.list_work_items(limit=200)
+        self.assertEqual({item.action for item in outstanding}, {WorkAction.PREVIEW, WorkAction.REBALANCE})
+
+        rebalance_id = rebalance.headers["location"].rsplit("/", 1)[-1]
+        receipt = client.get(f"/work/{rebalance_id}")
+        self.assertIn(ACCOUNT_ID, receipt.text)
+        self.assertIn("rebalance", receipt.text)
+        self.assertIn("pending", receipt.text)
+        self.assertIn("Cancel rebalance", receipt.text)
+        self.assertNotIn("Refresh status", receipt.text)
+        self.assertNotIn("Work Item", receipt.text)
+
+        cancelled = client.post(
+            f"/work/{rebalance_id}/cancel",
+            data={"csrf_token": csrf_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(cancelled.status_code, 303)
+        stored = self.harness.state.get_work_item(rebalance_id)
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored.status, WorkStatus.CANCELLED)
+        self.assertIn("No already-sent broker order was cancelled", stored.message or "")
+        self.assertIn(
+            "No already-sent broker order was cancelled",
+            client.get(f"/work/{rebalance_id}").text,
+        )
+        self.assertEqual(self.harness.executor.broker_calls, 0)
+
+    def test_activity_keeps_pending_actions_ahead_of_bounded_history(self):
+        for index in range(205):
+            token = f"historical-action-{index}"
+            item = WorkItem(
+                work_id=token,
+                submission_id=f"submission-{index}",
+                account_id=ACCOUNT_ID,
+                action=WorkAction.PREVIEW,
+                source=WorkSource.DASHBOARD,
+                status=WorkStatus.PENDING,
+                execute_at=f"2026-01-{(index % 28) + 1:02d}T15:00:00.000000Z",
+                request_token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                created_at=f"2026-01-{(index % 28) + 1:02d}T14:00:00.000000Z",
+            )
+            self.harness.state.create_work_item(item)
+            self.harness.state.cancel_work_item(item.work_id, "Historical action")
+
+        pending = self.harness.application.submit_work(
+            ACCOUNT_ID,
+            WorkAction.PREVIEW,
+            "current-pending-action",
+        ).item
+
+        activity = self.harness.application.list_work()
+
+        self.assertEqual(activity[0].work_id, pending.work_id)
+        self.assertEqual(len(activity), 201)
+
+    def test_run_views_distinguish_outcome_mode_and_preview_order_language(self):
+        run_id = self.harness.record_successful_preview()
+        client, _ = self.harness.login()
+
+        listing = client.get("/runs")
+        detail = client.get(f"/runs/{run_id}")
+
+        self.assertIn('data-status="terminal"', listing.text)
+        self.assertIn("Completed", listing.text)
+        self.assertNotIn("Terminal", listing.text)
+        self.assertIn('data-status="previewed"', listing.text)
+        self.assertIn('<th scope="col">Type</th>', listing.text)
+        self.assertIn("<td>Preview</td>", listing.text)
+        self.assertNotIn("PAPER · Preview", listing.text)
+        self.assertIn("Trading mode", detail.text)
+        self.assertIn("Run type", detail.text)
+        self.assertIn("Sell order activity", detail.text)
+        self.assertIn("Buy order activity", detail.text)
+        self.assertIn("The preview calculated a plan without placing or cancelling orders.", detail.text)
+        self.assertNotIn('class="run-refresh"', detail.text)
+        self.assertNotIn("Activity ID", detail.text)
+
+    def test_running_run_links_to_its_account_and_activity_and_can_refresh(self):
+        item = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.REBALANCE, "run-detail-navigation"
+        ).item
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="running-dashboard-action",
+            batch_id="running-dashboard-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_work_batch(
+            [WorkRunStart(work_id=item.work_id, run=start)], requested
+        )
+        client, _ = self.harness.login()
+
+        path = f"/runs/{start.run_id}"
+        detail = client.get(path).text
+        self.assertIn("Run in progress", detail)
+        self.assertIn(
+            "<li>Final broker evidence is not available while execution is in progress.</li>",
+            detail,
+        )
+        self.assertRegex(detail, rf'class="run-refresh">\s*<a href="{path}">\s*Refresh')
+        self.assertIn(f'href="/accounts#account-{ACCOUNT_ID}">{ACCOUNT_ID}</a>', detail)
+        self.assertIn(f'id="account-{ACCOUNT_ID}"', client.get("/accounts").text)
+        self.assertIn(f'href="/work/{item.work_id}">{item.work_id}</a>', detail)
+        self.assertEqual(client.get(f"/work/{item.work_id}").status_code, 200)
+
+        self.harness.state.recover_interrupted(self.harness.clock.now())
+        interrupted = client.get(path).text
+        self.assertNotIn('class="run-refresh"', interrupted)
+        self.assertIn("<li>No durable final broker evidence was recorded.</li>", interrupted)
+
+    def test_retained_run_shows_removed_account_without_a_card_link(self):
+        run_id = self.harness.record_successful_preview()
+        client, csrf = self.harness.login()
+        removal = client.post(
+            f"/accounts/{ACCOUNT_ID}/remove",
+            data={"csrf_token": csrf},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertIn(f"Account {ACCOUNT_ID} removed.", removal.text)
+
+        detail = client.get(f"/runs/{run_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(f"<dd>{ACCOUNT_ID}</dd>", detail.text)
+        self.assertNotIn(f'href="/accounts#account-{ACCOUNT_ID}"', detail.text)
+
+    def test_retained_run_does_not_link_to_an_account_in_another_mode(self):
+        live_account = self.harness.account.model_copy(update={"type": "live"})
+        run_id = self.harness.record_successful_preview(live_account)
+        client, _ = self.harness.login()
+
+        self.assertIn(f'id="account-{ACCOUNT_ID}"', client.get("/accounts").text)
+        detail = client.get(f"/runs/{run_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(f"<dd>{ACCOUNT_ID}</dd>", detail.text)
+        self.assertNotIn(f'href="/accounts#account-{ACCOUNT_ID}"', detail.text)
+
+    def test_live_run_detail_describes_buy_acknowledgement_and_estimated_cash(self):
+        requested = utc_now_text(self.harness.clock.now())
+        success_start = RunStart(
+            run_id="live-success-presentation",
+            batch_id="live-success-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.LIVE,
+            source=RunSource.SIGNAL,
+            requested_at=requested,
+        )
+        sell = ExecutedOrder(
+            symbol="AAA",
+            side="SELL",
+            quantity=2,
+            filled_quantity=2,
+            average_fill_price=10.0,
+            status="FILLED",
+            broker_status="Filled",
+            remaining_quantity=0,
+        )
+        accepted_buy = BuyOrderResult(
+            symbol="BBB",
+            requested_quantity=3,
+            limit_price=12.34,
+            acknowledgement=BuyAcknowledgement.ACCEPTED,
+            broker_status="Submitted",
+        )
+        success_record = RunRecord(
+            run_id=success_start.run_id,
+            account_id=ACCOUNT_ID,
+            strategy_name=self.harness.account.strategy_name,
+            mode=RunMode.LIVE,
+            source=RunSource.SIGNAL,
+            started_at=requested,
+            finished_at=requested,
+            outcome=RunOutcome.SUCCEEDED,
+            execution_stage=ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS,
+            final_order_evidence_complete=True,
+            executed=[sell],
+            planned_buys=[PlannedOrderOut(symbol="BBB", side="BUY", quantity=3, limit_price=12.34)],
+            buy_orders=[accepted_buy],
+            estimated_cash_remaining=42.25,
+        )
+        self.harness.state.start_runs([success_start])
+        self.harness.state.finish_run(
+            AccountRunResult(
+                run_id=success_start.run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.LIVE,
+                source=RunSource.SIGNAL,
+                outcome=RunOutcome.SUCCEEDED,
+                executed=[sell],
+                buy_orders=[accepted_buy],
+                value_end=1000.0,
+                estimated_cash_remaining=42.25,
+                record=success_record,
+            )
+        )
+
+        failed_start = success_start.model_copy(
+            update={
+                "run_id": "live-failed-presentation",
+                "batch_id": "live-failed-batch",
+                "source": RunSource.DASHBOARD,
+            }
+        )
+        rejected_buy = BuyOrderResult(
+            symbol="CCC",
+            requested_quantity=4,
+            limit_price=25.50,
+            acknowledgement=BuyAcknowledgement.REJECTED,
+            broker_status="Inactive",
+            broker_error_code=201,
+            broker_error_message="Order rejected.",
+        )
+        failure_notes = [
+            NoteOut(level="warning", text="Broker error 201: Order rejected."),
+            NoteOut(
+                level="info",
+                text="This rebalance attempt will not be automatically retried.",
+            ),
+        ]
+        failed_record = RunRecord(
+            run_id=failed_start.run_id,
+            account_id=ACCOUNT_ID,
+            strategy_name=self.harness.account.strategy_name,
+            mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            started_at=requested,
+            finished_at=requested,
+            outcome=RunOutcome.FAILED,
+            failure_reason=FailureReason.ORDERS_FAILED,
+            error_message="One or more buy orders were not accepted.",
+            execution_stage=ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS,
+            final_order_evidence_complete=True,
+            buy_orders=[rejected_buy],
+            notes=failure_notes,
+        )
+        self.harness.state.start_runs([failed_start])
+        self.harness.state.finish_run(
+            AccountRunResult(
+                run_id=failed_start.run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.LIVE,
+                source=RunSource.DASHBOARD,
+                outcome=RunOutcome.FAILED,
+                failure_reason=FailureReason.ORDERS_FAILED,
+                error_message="One or more buy orders were not accepted.",
+                buy_orders=[rejected_buy],
+                notes=failure_notes,
+                record=failed_record,
+            )
+        )
+
+        client, _ = self.harness.login()
+        success = client.get(f"/runs/{success_start.run_id}")
+        failed = client.get(f"/runs/{failed_start.run_id}")
+
+        self.assertIn(
+            "Required sell orders filled and broker accepted all required buy orders.",
+            success.text,
+        )
+        self.assertNotIn(">Broker activity<", success.text)
+        self.assertNotIn(">Account impact<", success.text)
+        self.assertIn("<h2>Sells</h2><p>Sell order activity</p>", success.text)
+        self.assertIn("<h2>Buys</h2><p>Buy order activity</p>", success.text)
+        self.assertRegex(success.text, r"(?s)<strong>AAA</strong>\s*<ul[^>]*>\s*<li>\s*<div>Requested 2")
+        self.assertRegex(
+            success.text,
+            r'\s*<strong>BBB</strong>\s*<ul[^>]*>\s*<li>Planned 3 shares at limit 12.34</li>'
+            r'\s*<li>\s*<div>BUY 3 requested',
+        )
+        self.assertIn("BUY 3 requested", success.text)
+        self.assertIn("LIMIT @ 12.34", success.text)
+        self.assertIn("Broker status Submitted", success.text)
+        self.assertNotIn("BUY 3 filled", success.text)
+        self.assertNotIn("avg 12.34", success.text)
+        self.assertIn("Estimated cash after all buys fill at their limit prices", success.text)
+        self.assertIn("42.25", success.text)
+        self.assertIn('<h2 id="investigation-title">Details</h2>', success.text)
+
+        self.assertIn(
+            "Required order state failed validation",
+            failed.text,
+        )
+        self.assertIn("0 accepted", failed.text)
+        self.assertIn("1 rejected", failed.text)
+        self.assertIn("Broker error 201", failed.text)
+        self.assertIn("<li>Broker error 201: Order rejected.</li>", failed.text)
+        self.assertIn(
+            "This rebalance attempt will not be automatically retried.", failed.text
+        )
+        self.assertNotIn("Estimated cash after all buys fill", failed.text)
+
+    def test_run_detail_truthfully_handles_stage_interruption_and_html_escaping(self):
+        requested = utc_now_text(self.harness.clock.now())
+
+        def persist_failure(
+            run_id: str,
+            reason: FailureReason,
+            stage: ExecutionStage,
+            *,
+            executed: list[ExecutedOrder] | None = None,
+            raw_allocations: list[RecordedAllocation] | None = None,
+        ) -> None:
+            start = RunStart(
+                run_id=run_id,
+                batch_id=f"{run_id}-batch",
+                account=self.harness.account,
+                trading_mode=self.harness.settings.trading_mode,
+                run_mode=RunMode.LIVE,
+                source=RunSource.DASHBOARD,
+                requested_at=requested,
+            )
+            sell_results = list(executed or [])
+            record = RunRecord(
+                run_id=run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.LIVE,
+                source=RunSource.DASHBOARD,
+                started_at=requested,
+                finished_at=requested,
+                outcome=RunOutcome.FAILED,
+                failure_reason=reason,
+                error_message="Stored <safe> detail",
+                execution_stage=stage,
+                raw_allocations=raw_allocations,
+                final_order_evidence_complete=True,
+                executed=sell_results,
+            )
+            self.harness.state.start_runs([start])
+            self.harness.state.finish_run(
+                AccountRunResult(
+                    run_id=run_id,
+                    account_id=ACCOUNT_ID,
+                    strategy_name=self.harness.account.strategy_name,
+                    mode=RunMode.LIVE,
+                    source=RunSource.DASHBOARD,
+                    outcome=RunOutcome.FAILED,
+                    failure_reason=reason,
+                    error_message=record.error_message,
+                    executed=sell_results,
+                    record=record,
+                )
+            )
+
+        persist_failure(
+            "pretrade-failure-presentation",
+            FailureReason.TARGETS_INVALID,
+            ExecutionStage.VALIDATING_TARGETS,
+            raw_allocations=[
+                RecordedAllocation(symbol="<script>alert(1)</script>", weight=1)
+            ],
+        )
+        persist_failure(
+            "post-sell-failure-presentation",
+            FailureReason.PRICING_FAILED,
+            ExecutionStage.READING_BUY_PRICES,
+            executed=[
+                ExecutedOrder(
+                    symbol="AAA",
+                    side="SELL",
+                    quantity=2,
+                    filled_quantity=2,
+                    remaining_quantity=0,
+                    status="FILLED",
+                    broker_status="Filled",
+                )
+            ],
+        )
+        interrupted_start = RunStart(
+            run_id="interrupted-presentation",
+            batch_id="interrupted-presentation-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_runs([interrupted_start])
+        self.harness.state.recover_interrupted(self.harness.clock.now())
+
+        client, _ = self.harness.login()
+        pretrade = client.get("/runs/pretrade-failure-presentation")
+        post_sell = client.get("/runs/post-sell-failure-presentation")
+        interrupted = client.get("/runs/interrupted-presentation")
+
+        self.assertIn(
+            "This run submitted no new orders and did not change the account.",
+            pretrade.text,
+        )
+        self.assertIn("Stored &lt;safe&gt; detail", pretrade.text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", pretrade.text)
+        self.assertNotIn("<script>alert(1)</script>", pretrade.text)
+        self.assertIn(
+            "Required sells completed and changed the account; buy submission did not begin.",
+            post_sell.text,
+        )
+        self.assertIn(
+            "The process stopped before a durable result was recorded.",
+            interrupted.text,
+        )
+        self.assertIn("Broker impact is unknown.", interrupted.text)
+        self.assertIn(
+            "Inspect IBKR open orders and positions before starting another rebalance.",
+            interrupted.text,
+        )
+
+    def test_preview_and_rebalance_dispatch_sequentially_in_priority_order(self):
+        self.harness.application.submit_work(
+            ACCOUNT_ID,
+            WorkAction.PREVIEW,
+            "sequential-preview",
+        )
+        self.harness.application.submit_work(
+            ACCOUNT_ID,
+            WorkAction.REBALANCE,
+            "sequential-rebalance",
+        )
+
+        asyncio.run(self.harness.work.dispatch_due())
+        first_cycle = self.harness.state.list_work_items(limit=200)
+        statuses = {item.action: item.status for item in first_cycle}
+        self.assertEqual(statuses[WorkAction.REBALANCE], WorkStatus.COMPLETED)
+        self.assertEqual(statuses[WorkAction.PREVIEW], WorkStatus.PENDING)
+        self.assertEqual(
+            [call[1][0].run_mode for call in self.harness.executor.execution_calls],
+            [RunMode.LIVE],
+        )
+
+        asyncio.run(self.harness.work.dispatch_due())
+        self.assertTrue(
+            all(
+                item.status == WorkStatus.COMPLETED
+                for item in self.harness.state.list_work_items(limit=200)
+            )
+        )
+        self.assertEqual(
+            [call[1][0].run_mode for call in self.harness.executor.execution_calls],
+            [RunMode.LIVE, RunMode.PREVIEW],
+        )
+        self.assertEqual(self.harness.executor.place_calls, 1)
+        self.assertEqual(self.harness.executor.cancel_calls, 0)
+
+    def test_disabled_account_is_cancelled_before_executor_invocation(self):
+        creation = self.harness.application.submit_work(
+            ACCOUNT_ID,
+            WorkAction.PREVIEW,
+            "disable-before-dispatch",
+        )
+        disabled = self.harness.account.model_copy(update={"enabled": False})
+        self.harness.state.replace_accounts("paper", [disabled])
+        self.harness.registry.refresh([disabled], "paper")
+
+        asyncio.run(self.harness.work.dispatch_due())
+
+        stored = self.harness.state.get_work_item(creation.item.work_id)
+        self.assertIsNotNone(stored)
+        assert stored is not None
+        self.assertEqual(stored.status, WorkStatus.CANCELLED)
+        self.assertIn("account configuration changed", stored.message or "")
+        self.assertEqual(self.harness.executor.execution_calls, [])
+        self.assertEqual(self.harness.executor.place_calls, 0)
+        self.assertEqual(self.harness.executor.cancel_calls, 0)
+
+    def test_assignment_and_allocation_failures_are_safe_and_atomic(self):
+        client, csrf_token = self.harness.login()
+        invalid_assignment = client.post(
+            "/onboarding/save",
+            data={
+                "csrf_token": csrf_token,
+                "selected_account_id": ACCOUNT_ID,
+                f"enabled_{ACCOUNT_ID}": "on",
+                f"strategy_{ACCOUNT_ID}": "",
+            },
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(invalid_assignment.status_code, 422)
+        self.assertIn("strategy_name", invalid_assignment.text)
+
+        preserved = client.post(
+            "/onboarding/save",
+            data={
+                "csrf_token": csrf_token,
+                "selected_account_id": ACCOUNT_ID,
+                f"strategy_{ACCOUNT_ID}": "<script>alert(1)</script>",
+                f"replacement_{ACCOUNT_ID}": "submitted-choice",
+            },
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(preserved.status_code, 422)
+        self.assertIn('aria-invalid="true"', preserved.text)
+        self.assertIn('aria-describedby="strategy-error-', preserved.text)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", preserved.text)
+        self.assertNotIn("<script>alert(1)</script>", preserved.text)
+        self.assertIn('value="submitted-choice" selected', preserved.text)
+        self.assertNotIn(
+            f'name="enabled_{ACCOUNT_ID}" checked', preserved.text
+        )
+
+        before = [account.model_dump() for account in self.harness.state.list_accounts()]
+        unsafe_error = "<script>alert(1)</script> Strategy could not be validated."
+        self.harness.accounts.save_error = ValueError(unsafe_error)
+        allocation = client.post(
+            "/onboarding/save",
+            data={
+                "csrf_token": csrf_token,
+                "selected_account_id": ACCOUNT_ID,
+                f"enabled_{ACCOUNT_ID}": "on",
+                f"strategy_{ACCOUNT_ID}": "strategy-one",
+            },
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(allocation.status_code, 422)
+        self.assertNotIn("<script>", allocation.text)
+        self.assertIn("&lt;script&gt;", allocation.text)
+        self.assertNotIn("Traceback", allocation.text)
+        self.assertNotIn(PASSWORD, allocation.text)
+        self.assertEqual(
+            [account.model_dump() for account in self.harness.state.list_accounts()],
+            before,
+        )
+
+    def test_one_missing_preview_blocks_every_initial_rebalance(self):
+        second_account = AccountConfig(
+            account_id="U300002",
+            type="paper",
+            enabled=True,
+            strategy_name="strategy-two",
+        )
+        accounts = [self.harness.account, second_account]
+        self.harness.state.replace_accounts("paper", accounts)
+        self.harness.registry.refresh(accounts, "paper")
+        self.harness.record_successful_preview(self.harness.account)
+        client, csrf_token = self.harness.login()
+
+        response = client.post(
+            "/onboarding/finish",
+            data={"csrf_token": csrf_token, "request_token": "all-or-nothing"},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Every enabled account", response.text)
+        self.assertEqual(self.harness.state.list_work_items(limit=200), [])
+
+    def test_two_account_preview_submission_shows_every_result_and_replays(self):
+        second_account = AccountConfig(
+            account_id="U300002",
+            type="paper",
+            enabled=True,
+            strategy_name="strategy-two",
+        )
+        accounts = [self.harness.account, second_account]
+        self.harness.state.replace_accounts("paper", accounts)
+        self.harness.registry.refresh(accounts, "paper")
+        client, csrf = self.harness.login()
+        token = "two-account-preview"
+
+        first = client.post(
+            "/onboarding/preview",
+            data={"csrf_token": csrf, "request_token": token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(first.status_code, 303)
+        self.assertTrue(first.headers["location"].startswith("/work/submissions/"))
+        pending = client.get(first.headers["location"])
+        self.assertEqual(pending.status_code, 200)
+        self.assertIn(self.harness.account.account_id, pending.text)
+        self.assertIn(second_account.account_id, pending.text)
+        self.assertEqual(pending.text.count("Awaiting result"), 2)
+
+        replay = client.post(
+            "/onboarding/preview",
+            data={"csrf_token": csrf, "request_token": token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(replay.headers["location"], first.headers["location"])
+
+        asyncio.run(self.harness.work.dispatch_due())
+
+        completed = client.get(first.headers["location"])
+        self.assertEqual(completed.text.count("PREVIEWED"), 2)
+        self.assertLess(
+            completed.text.index(self.harness.account.account_id),
+            completed.text.index(second_account.account_id),
+        )
+        self.assertEqual(self.harness.executor.place_calls, 0)
+        self.assertEqual(self.harness.executor.cancel_calls, 0)
+        self.assertEqual(len(self.harness.state.list_work_items(limit=200)), 2)
+
+    def test_preview_requested_before_account_edit_does_not_qualify(self):
+        requested = self.harness.clock.now()
+        start = RunStart(
+            run_id="overlapping-preview",
+            batch_id="overlapping-preview-batch",
+            account=self.harness.account,
+            trading_mode="paper",
+            run_mode=RunMode.PREVIEW,
+            source=RunSource.INITIAL,
+            requested_at=utc_now_text(requested),
+        )
+        self.harness.state.start_runs([start])
+        changed = self.harness.account.model_copy(update={"strategy_name": "strategy-two"})
+        self.harness.state.replace_accounts(
+            "paper", [changed], now=requested + timedelta(seconds=1)
+        )
+        self.harness.registry.refresh([changed], "paper")
+        finished = utc_now_text(requested + timedelta(seconds=2))
+        record = RunRecord(
+            run_id=start.run_id,
+            account_id=start.account.account_id,
+            strategy_name=start.account.strategy_name,
+            mode=RunMode.PREVIEW,
+            source=RunSource.INITIAL,
+            started_at=utc_now_text(requested),
+            finished_at=finished,
+            outcome=RunOutcome.PREVIEWED,
+        )
+        self.harness.state.finish_run(
+            AccountRunResult(
+                run_id=start.run_id,
+                account_id=start.account.account_id,
+                strategy_name=start.account.strategy_name,
+                mode=RunMode.PREVIEW,
+                source=RunSource.INITIAL,
+                outcome=RunOutcome.PREVIEWED,
+                record=record,
+            )
+        )
+        client, csrf = self.harness.login()
+
+        response = client.post(
+            "/onboarding/finish",
+            data={"csrf_token": csrf, "request_token": "overlap-finish"},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("after its latest configuration save", response.text)
+        self.assertEqual(self.harness.state.list_work_items(limit=200), [])
+
+    def test_different_token_onboarding_finish_returns_the_original_receipt(self):
+        second_account = AccountConfig(
+            account_id="U300002",
+            type="paper",
+            enabled=True,
+            strategy_name="strategy-two",
+        )
+        accounts = [self.harness.account, second_account]
+        self.harness.state.replace_accounts("paper", accounts)
+        self.harness.registry.refresh(accounts, "paper")
+        self.harness.record_successful_preview()
+        self.harness.record_successful_preview(second_account)
+        client, csrf = self.harness.login()
+        token = "initial-actions-first-token"
+        first = client.post(
+            "/onboarding/finish",
+            data={"csrf_token": csrf, "request_token": token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(first.status_code, 303)
+        asyncio.run(self.harness.work.dispatch_due())
+        replay_token = "initial-actions-second-token"
+        self.assertNotEqual(replay_token, token)
+        replay = client.post(
+            "/onboarding/finish",
+            data={
+                "csrf_token": csrf,
+                "request_token": replay_token,
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(replay.status_code, 303)
+        self.assertEqual(replay.headers["location"], first.headers["location"])
+        initial = [
+            item
+            for item in self.harness.state.list_work_items(limit=200)
+            if item.action == WorkAction.REBALANCE
+        ]
+        self.assertEqual(len(initial), 2)
+        self.assertEqual(
+            {item.account_id for item in initial},
+            {self.harness.account.account_id, second_account.account_id},
+        )
+        self.assertEqual(len({item.request_token_hash for item in initial}), 2)
+
+    def test_pruned_initial_work_keeps_archived_submission_receipt(self):
+        self.harness.record_successful_preview()
+        client, csrf = self.harness.login()
+        first = client.post(
+            "/onboarding/finish",
+            data={
+                "csrf_token": csrf,
+                "request_token": "archived-initial-actions",
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(first.status_code, 303)
+        asyncio.run(self.harness.work.dispatch_due())
+        self.harness.state.prune_terminal(
+            datetime.now(timezone.utc) + timedelta(days=31)
+        )
+        self.assertEqual(self.harness.state.list_work_items(limit=200), [])
+
+        archived = client.get(first.headers["location"])
+
+        self.assertEqual(archived.status_code, 200)
+        self.assertIn("Current action and run history has expired", archived.text)
+        self.assertIn(ACCOUNT_ID, archived.text)
+        self.assertIn("History expired", archived.text)
+
+        replay = client.post(
+            "/onboarding/finish",
+            data={
+                "csrf_token": csrf,
+                "request_token": "archived-initial-actions-replay",
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(replay.status_code, 303)
+        self.assertEqual(replay.headers["location"], first.headers["location"])
+        self.assertEqual(self.harness.state.list_work_items(limit=200), [])
+
+    def test_real_account_configuration_change_requires_new_preview_and_initialization(self):
+        self.harness.record_successful_preview()
+        client, csrf = self.harness.login()
+        first = client.post(
+            "/onboarding/finish",
+            data={
+                "csrf_token": csrf,
+                "request_token": "configuration-initial-actions",
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        asyncio.run(self.harness.work.dispatch_due())
+        changed_at = self.harness.clock.now() + timedelta(minutes=1)
+        changed = self.harness.account.model_copy(
+            update={"strategy_name": "strategy-two"}
+        )
+        self.harness.state.replace_accounts("paper", [changed], now=changed_at)
+        self.harness.registry.refresh([changed], "paper")
+
+        blocked = client.post(
+            "/onboarding/finish",
+            data={
+                "csrf_token": csrf,
+                "request_token": "configuration-blocked-actions",
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(blocked.status_code, 409)
+        self.assertIn("successful preview", blocked.text)
+
+        self.harness.clock.current = changed_at + timedelta(minutes=1)
+        self.harness.record_successful_preview(changed, run_id="changed-preview")
+        second = client.post(
+            "/onboarding/finish",
+            data={
+                "csrf_token": csrf,
+                "request_token": "configuration-ready-actions",
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+
+        self.assertEqual(second.status_code, 303)
+        self.assertNotEqual(second.headers["location"], first.headers["location"])
+        initial = [
+            item
+            for item in self.harness.state.list_work_items(limit=200)
+            if item.action == WorkAction.REBALANCE
+        ]
+        self.assertEqual(len(initial), 2)
+
+    def test_closed_market_onboarding_finish_persists_scheduled_receipt(self):
+        closed = DashboardHarness(market_open=False)
+        try:
+            client, csrf = closed.login()
+            next_run = utc_now_text(
+                closed.clock.next_scheduled_run(closed.clock.now())
+            )
+            expected_time = format_dashboard_time(next_run)
+            closed.record_successful_preview()
+
+            response = client.post(
+                "/onboarding/finish",
+                data={
+                    "csrf_token": csrf,
+                    "request_token": "closed-market-initial-actions",
+                },
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+
+            self.assertEqual(response.status_code, 303)
+            items = closed.state.list_work_items(limit=200)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].source, WorkSource.SCHEDULED)
+            self.assertEqual(items[0].execute_at, next_run)
+            self.assertTrue(items[0].execute_at.endswith("Z"))
+            receipt = client.get(response.headers["location"])
+            self.assertIn(expected_time, receipt.text)
+            self.assertIn("next market open", receipt.text)
+        finally:
+            closed.close()
+
+    def test_account_status_follows_current_mode_accounts(self):
+        client, _csrf = self.harness.login()
+        before = client.get("/")
+        self.assertIn("Accounts are configured", before.text)
+
+        self.harness.state.replace_accounts("paper", [])
+        self.harness.registry.refresh([], "paper")
+
+        after = client.get("/")
+        self.assertIn("Add at least one account", after.text)
+        self.assertIn('<a class="button" href="/accounts">Add accounts</a>', after.text)
+        self.assertNotIn("/accounts/discover", after.text)
+        self.assertNotIn("Go to Accounts", after.text)
+        self.assertNotIn("onboarding", after.text.lower())
+
+    def test_empty_overview_add_accounts_only_navigates_to_accounts(self):
+        fresh = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
+        try:
+            client, _ = fresh.login()
+            discovery_calls = fresh.accounts.discovery_calls
+            overview = client.get("/")
+
+            self.assertIn('<a class="button" href="/accounts">Add accounts</a>', overview.text)
+            accounts = client.get("/accounts")
+
+            self.assertEqual(accounts.status_code, 200)
+            self.assertIn('href="/accounts/add">Add</a>', accounts.text)
+            self.assertEqual(fresh.accounts.discovery_calls, discovery_calls)
+        finally:
+            fresh.close()
+
+    def test_unknown_submission_is_404_without_state_leak(self):
+        client, _csrf = self.harness.login()
+        response = client.get("/work/submissions/unknown-submission")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.text, "Not found.")
+
+    def test_unknown_account_action_post_is_404_without_state_change(self):
+        client, csrf = self.harness.login()
+        before = self.harness.state.list_work_items(limit=200)
+
+        response = client.post(
+            "/accounts/U999999/preview",
+            data={"csrf_token": csrf, "request_token": "unknown-account-action"},
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.text, "Not found.")
+        self.assertEqual(self.harness.state.list_work_items(limit=200), before)
+
+    def test_account_removal_is_explicit_and_confirmed(self):
+        self.harness.close()
+        self.harness = DashboardHarness(zehnlabs_api_key="synthetic-key")
+        client, csrf = self.harness.login()
+        accounts = client.get("/accounts")
+        self.assertNotIn("Store this Account", accounts.text)
+        self.assertIn("Edit", accounts.text)
+        self.assertNotIn("Save accounts", accounts.text)
+        self.assertIn("Remove account", accounts.text)
+
+        confirmation = client.get(f"/accounts/{ACCOUNT_ID}/remove")
+        self.assertEqual(confirmation.status_code, 200)
+        self.assertIn("CAUTION", confirmation.text)
+        self.assertIn("Removing this account cancels future actions.", confirmation.text)
+        self.assertIn(
+            "It does not change positions in your brokerage account.",
+            confirmation.text,
+        )
+        self.assertNotIn("Keep account", confirmation.text)
+        self.assertIn(ACCOUNT_ID, confirmation.text)
+
+        removed = client.post(
+            f"/accounts/{ACCOUNT_ID}/remove",
+            data={"csrf_token": csrf},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(removed.status_code, 200)
+        self.assertIn(f"Account {ACCOUNT_ID} removed.", removed.text)
+        self.assertIn('href="/accounts/add">Add</a>', removed.text)
+        self.assertNotIn(
+            '<button type="button" aria-describedby="account-add-message" disabled>Add</button>',
+            removed.text,
+        )
+        self.assertEqual(self.harness.state.list_accounts(), [])
+        self.assertEqual(self.harness.executor.broker_calls, 0)
+
+    def test_account_save_recalculates_after_pending_work_is_cancelled(self):
+        class RecordingScheduler:
+            def __init__(self):
+                self.calls = 0
+
+            def recalculate(self):
+                self.calls += 1
+
+        scheduler = RecordingScheduler()
+        self.harness.work.set_scheduler(scheduler)
+        self.harness.work.submit(
+            ACCOUNT_ID,
+            WorkAction.REBALANCE,
+            "pending-before-disable",
+            schedule_next_open=True,
+        )
+        scheduler.calls = 0
+
+        disabled = self.harness.account.model_copy(update={"enabled": False})
+        asyncio.run(self.harness.application.replace_accounts([disabled]))
+
+        self.assertEqual(scheduler.calls, 1)
+        self.assertEqual(
+            self.harness.state.list_work_items(statuses=[WorkStatus.PENDING]),
+            [],
+        )
+
+    def test_first_run_requires_only_adding_an_account(self):
+        fresh = DashboardHarness(
+            include_account=False,
+            zehnlabs_api_key="synthetic-key",
+        )
+        try:
+            client, csrf_token = fresh.login()
+            discovery = client.get("/accounts/add")
+            self.assertEqual(discovery.status_code, 200)
+            self.assertIn("Choose a strategy", discovery.text)
+            self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", discovery.text)
+            self.assertNotIn(f"/accounts/{ACCOUNT_ID}/rebalance", discovery.text)
+            self.assertNotIn(f"/accounts/{ACCOUNT_ID}/schedule", discovery.text)
+
+            saved = client.post(
+                "/accounts/save",
+                data={
+                    "csrf_token": csrf_token,
+                    "editable_account_id": ACCOUNT_ID,
+                    f"enabled_{ACCOUNT_ID}": "on",
+                    f"strategy_{ACCOUNT_ID}": "strategy-one",
+                },
+                headers={"Origin": ORIGIN},
+            )
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(
+                [account.account_id for account in fresh.state.list_accounts("paper")],
+                [ACCOUNT_ID],
+            )
+            self.assertIn(f"/accounts/{ACCOUNT_ID}/preview", saved.text)
+            self.assertIn("Strategy One", saved.text)
+            self.assertEqual(fresh.state.list_work_items(limit=200), [])
+            self.assertEqual(fresh.state.list_runs(limit=1), [])
+
+            overview = client.get("/")
+            self.assertIn("Accounts are configured", overview.text)
+            self.assertNotIn("onboarding", overview.text.lower())
+        finally:
+            fresh.close()
+
+
+class DashboardSessionAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.harness = DashboardHarness()
+
+    def tearDown(self):
+        self.harness.close()
+
+    def test_logout_expiry_and_restart_invalidate_session_cookie(self):
+        client, csrf_token = self.harness.login()
+        old_cookie = client.cookies.get(COOKIE_NAME)
+        self.assertIsNotNone(old_cookie)
+        response = client.post(
+            "/logout",
+            data={"csrf_token": csrf_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+
+        replay = self.harness.client()
+        replay.cookies.set(COOKIE_NAME, old_cookie)
+        self.assertEqual(replay.get("/accounts", follow_redirects=False).status_code, 303)
+
+        now = datetime.now(timezone.utc)
+        for label, last_seen, absolute_expires in (
+            ("idle", now - timedelta(minutes=31), now + timedelta(hours=1)),
+            ("absolute", now, now - timedelta(seconds=1)),
+        ):
+            raw = f"expired-{label}-session"
+            session_hash = hashlib.sha256(raw.encode()).hexdigest()
+            self.harness.state.create_session(
+                WebSession(
+                    session_hash=session_hash,
+                    csrf_hash=hashlib.sha256(b"unused-csrf").hexdigest(),
+                    authenticated=True,
+                    created_at=utc_now_text(now - timedelta(hours=1)),
+                    last_seen_at=utc_now_text(last_seen),
+                    absolute_expires_at=utc_now_text(absolute_expires),
+                )
+            )
+            expired_client = self.harness.client()
+            expired_client.cookies.set(COOKIE_NAME, raw)
+            with self.subTest(expiry=label):
+                self.assertEqual(
+                    expired_client.get("/accounts", follow_redirects=False).status_code, 303
+                )
+                self.assertIsNone(self.harness.state.get_session(session_hash))
+
+        restarted, _ = self.harness.login()
+        restart_cookie = restarted.cookies.get(COOKIE_NAME)
+        self.assertEqual(self.harness.state.invalidate_sessions(), 1)
+        after_restart = self.harness.client()
+        after_restart.cookies.set(COOKIE_NAME, restart_cookie)
+        self.assertEqual(
+            after_restart.get("/accounts", follow_redirects=False).status_code, 303
+        )
+
+    def test_stale_session_and_login_failure_rows_are_pruned_by_requests(self):
+        now = datetime.now(timezone.utc)
+        stale_raw = "stale-unrelated-session"
+        stale_hash = hashlib.sha256(stale_raw.encode()).hexdigest()
+        self.harness.state.create_session(
+            WebSession(
+                session_hash=stale_hash,
+                csrf_hash=hashlib.sha256(b"stale-csrf").hexdigest(),
+                authenticated=False,
+                created_at=utc_now_text(now - timedelta(days=2)),
+                last_seen_at=utc_now_text(now - timedelta(days=2)),
+                absolute_expires_at=utc_now_text(now - timedelta(days=1)),
+            )
+        )
+        stale_client_key = "f" * 64
+        self.harness.state.record_login_failure(stale_client_key, now - timedelta(hours=26))
+
+        client = self.harness.client()
+        login = client.get("/login")
+        self.assertIsNone(self.harness.state.get_session(stale_hash))
+        response = client.post(
+            "/login",
+            data={
+                "username": "admin",
+                "password": PASSWORD,
+                "csrf_token": _hidden(login, "csrf_token"),
+            },
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertIsNone(self.harness.state.get_login_failure(stale_client_key))
+
+
+class DashboardDeploymentSecurityTests(unittest.TestCase):
+    def test_railway_uses_only_valid_real_ip_and_vps_uses_socket_peer(self):
+        railway = DashboardHarness(railway_environment_id="railway-environment")
+        vps = DashboardHarness()
+        try:
+            valid = _request(
+                peer="10.0.0.5",
+                headers=[
+                    (b"x-real-ip", b"203.0.113.9"),
+                    (b"x-forwarded-for", b"198.51.100.1"),
+                ],
+            )
+            self.assertEqual(
+                railway.auth.client_key(valid),
+                hashlib.sha256(b"203.0.113.9").hexdigest(),
+            )
+            invalid = _request(
+                peer="10.0.0.6",
+                headers=[
+                    (b"x-real-ip", b"not-an-ip"),
+                    (b"x-forwarded-for", b"203.0.113.10"),
+                ],
+            )
+            missing = _request(
+                peer="10.0.0.7", headers=[(b"x-forwarded-for", b"203.0.113.11")]
+            )
+            unknown = hashlib.sha256(b"railway-unknown-client").hexdigest()
+            self.assertEqual(railway.auth.client_key(invalid), unknown)
+            self.assertEqual(railway.auth.client_key(missing), unknown)
+
+            spoofed = _request(
+                peer="192.0.2.44",
+                headers=[
+                    (b"x-real-ip", b"203.0.113.12"),
+                    (b"x-forwarded-for", b"203.0.113.13"),
+                ],
+            )
+            self.assertEqual(
+                vps.auth.client_key(spoofed),
+                hashlib.sha256(b"192.0.2.44").hexdigest(),
+            )
+        finally:
+            railway.close()
+            vps.close()
+
+    def test_live_rebalance_requires_explicit_acknowledgement(self):
+        harness = DashboardHarness(trading_mode="live")
+        try:
+            client, csrf_token = harness.login()
+            token = _hidden(
+                client.get(f"/accounts/{ACCOUNT_ID}/rebalance"), "request_token"
+            )
+            rejected = client.post(
+                f"/accounts/{ACCOUNT_ID}/rebalance",
+                data={"csrf_token": csrf_token, "request_token": token},
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+            self.assertEqual(rejected.status_code, 422)
+            self.assertEqual(harness.state.list_work_items(limit=200), [])
+
+            accepted = client.post(
+                f"/accounts/{ACCOUNT_ID}/rebalance",
+                data={
+                    "csrf_token": csrf_token,
+                    "request_token": token,
+                    "live_acknowledgement": "on",
+                },
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+            self.assertEqual(accepted.status_code, 303)
+            self.assertEqual(len(harness.state.list_work_items(limit=200)), 1)
+        finally:
+            harness.close()
+
+    def test_legacy_initial_action_endpoint_keeps_live_acknowledgement(self):
+        live = DashboardHarness(trading_mode="live")
+        paper = DashboardHarness(trading_mode="paper")
+        try:
+            live.record_successful_preview()
+            client, csrf = live.login()
+            token = "live-initial-actions"
+            rejected = client.post(
+                "/onboarding/finish",
+                data={"csrf_token": csrf, "request_token": token},
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+            self.assertEqual(rejected.status_code, 422)
+            self.assertEqual(live.state.list_work_items(limit=200), [])
+            accepted = client.post(
+                "/onboarding/finish",
+                data={
+                    "csrf_token": csrf,
+                    "request_token": token,
+                    "live_acknowledgement": "on",
+                },
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+            self.assertEqual(accepted.status_code, 303)
+
+            paper.record_successful_preview()
+            paper_client, paper_csrf = paper.login()
+            paper_result = paper_client.post(
+                "/onboarding/finish",
+                data={
+                    "csrf_token": paper_csrf,
+                    "request_token": "paper-initial-actions",
+                },
+                headers={"Origin": ORIGIN},
+                follow_redirects=False,
+            )
+            self.assertEqual(paper_result.status_code, 303)
+        finally:
+            live.close()
+            paper.close()
+
+    def test_run_history_lists_all_runs_and_ignores_obsolete_filter_queries(self):
+        harness = DashboardHarness()
+        try:
+            for index in range(55):
+                harness.record_successful_preview(run_id=f"history-{index:03d}")
+            client, _csrf = harness.login()
+
+            response = client.get("/runs?since=not-a-date&page=not-a-number")
+
+            self.assertEqual(response.status_code, 200)
+            for index in range(55):
+                self.assertIn(f"history-{index:03d}", response.text)
+            self.assertNotIn("Filter Runs", response.text)
+            self.assertNotIn("Page 2", response.text)
+        finally:
+            harness.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

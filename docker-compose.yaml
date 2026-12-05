@@ -2,6 +2,7 @@ x-system-version: &system-version "3.0.0"
 
 volumes:
   ib_settings:
+  rebalancer_state:
 
 networks:
   ibkr-network:
@@ -10,6 +11,9 @@ networks:
 services:
   ibkr-gateway:
     image: gnzsnz/ib-gateway:10.51.1e@sha256:85975f493bcacc8341cb42e6946c460868d165e5f64d9924b1958c8f03e7bee4
+    pre_start:
+      - command: ["sh", "-c", "chown -R 1000:1000 /home/ibgateway/tws_settings"]
+        user: "0:0"
     ports:
       - "127.0.0.1:${IB_LIVE_API_PORT:-4001}:4003"
       - "127.0.0.1:${IB_PAPER_API_PORT:-4002}:4004"
@@ -42,26 +46,30 @@ services:
         max-file: "10"
     restart: unless-stopped
 
-  event-broker:
+  rebalancer:
     build:
       context: .
-      dockerfile: ./event-broker/Dockerfile
+      dockerfile: ./rebalancer/Dockerfile
       args:
         VERSION: *system-version
     environment:
+      DASHBOARD_PORT: "18778"
+      DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SERVICE_VERSION: *system-version
       TRADING_MODE: ${TRADING_MODE:-paper}
       IB_HOST: ibkr-gateway
-      ALLOCATIONS_BASE_URL: ${ALLOCATIONS_BASE_URL:-https://workers.fintech.zehnlabs.com/api/v1/strategies}
+      ZEHNLABS_API_BASE_URL: ${ZEHNLABS_API_BASE_URL:-https://workers.fintech.zehnlabs.com/api/v1/strategies}
       ZEHNLABS_API_KEY: ${ZEHNLABS_API_KEY}
       USER_NOTIFICATIONS_ENABLED: ${USER_NOTIFICATIONS_ENABLED:-false}
-      USER_NOTIFICATIONS_CHANNEL: ${USER_NOTIFICATIONS_CHANNEL}
+      USER_NOTIFICATIONS_CHANNEL: ${USER_NOTIFICATIONS_CHANNEL:-}
       TZ: America/New_York
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./accounts.yaml:/app/accounts.yaml:ro
-      - ./data:/app/data
+      - rebalancer_state:/app/state
+    ports:
+      - "127.0.0.1:18778:18778"
+    depends_on:
+      - ibkr-gateway
     networks:
       - ibkr-network
     logging:

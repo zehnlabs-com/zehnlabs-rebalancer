@@ -10,6 +10,8 @@
   `0.1`–`60.0`) and fail-closed optimization error reporting.
 - Fixed concurrent IBKR account runs failing with warning 2101 by replacing the legacy
   single-account update subscription with one targeted multi-account subscription per connection.
+- Stopped failed Dashboard and Initial setup Runs from creating automatic next-open retries;
+  Signal-triggered Runs retain retry-once behavior.
 
 ## 3.0.0 — Rebalancer refactor
 
