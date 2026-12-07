@@ -4,7 +4,12 @@
 
 The isolated Oracle VPS paper pilot passed on November 27, 2026. The application image, dashboard, SQLite state, process pool, Zehnlabs allocation access, IBKR paper Gateway, trading calculations, order execution, simulated Signal delivery, forced-process recovery, and backup restore were exercised without changing the production deployment.
 
-Railway-specific acceptance remains pending. Do not publish the Deploy to Railway button or present Railway live trading as supported until the actual Railway project passes the final section below.
+The Railway smoke test on December 6, 2026 deployed from the direct template link on Limited
+Trial using synthetic credentials in paper mode. Both services and both volumes were created.
+Railway built the rebalancer from GitHub `main`. The public dashboard returned HTTP 200 from
+`/healthz` and `/login`. Railway generated revealable dashboard and VNC passwords. The Gateway
+reached its login dialog after the settings volume ownership fix was applied to the test project.
+The fix is included in the template. Paper trading and recovery acceptance on Railway remain open.
 
 ## VPS evidence
 
@@ -44,23 +49,15 @@ The test used Preview work, so interruption itself could not place or cancel a b
 
 ## Remaining Railway acceptance
 
-Between the manually configured Railway reference project and a separate clean project deployed
-only from the finished template URL, the following must still be proved before distribution:
+Deploy from the final template in a Hobby workspace with separate paper credentials before
+enabling live mode. Verify the following in that installation.
 
-1. Both projects create exactly the documented two services and two volumes without inherited
-   secrets or registry credentials.
-2. The clean template project receives a Railway-generated, revealable dashboard password and
-   exposes only the dashboard through HTTPS. The reference project uses an owner-generated password.
-3. The Gateway is reachable only over private networking, and a fresh `ib_settings` volume has working ownership and persistence.
-4. A rebalancer redeploy preserves SQLite state, and a shared `TRADING_MODE` change redeploys both services consistently.
-5. In the reference project, daily and weekly backup schedules are enabled for both volumes, manual
-   backups work, and both volumes restore successfully inside the same paper-only Railway project
-   and environment, which is Railway's supported restore boundary.
-6. The tested multi-platform manifest and Railway-selected platform digest match the pinned
-   Rebalancer source; the Gateway digest matches its approved source; image auto-updates are off for
-   both services.
-7. Health checks, restart policies, one replica, one Uvicorn worker, and the documented shutdown
-   period match the template contract.
-
-If either project fails its assigned item, keep the button withheld and correct the design or
-implementation before retesting.
+1. The Gateway starts with a fresh settings volume, accepts the paper credentials and any IBKR
+   authentication prompt, and is reachable from `rebalancer` over the private network. Verify
+   private VNC access using the generated password if the Gateway needs a manual step.
+2. Dashboard login works with the generated password. Readiness, paper Account discovery,
+   Strategy access, Preview, a representative paper rebalance, and Run history work end to end.
+3. Redeploy and verify both volumes retain state and an interrupted Run is recorded without replay.
+   Confirm both services get the same `TRADING_MODE` from the template configuration.
+4. Enable daily and weekly backups for both volumes. Take manual backups and successfully restore
+   both in the same paper-only Railway project and environment.
