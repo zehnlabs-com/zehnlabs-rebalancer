@@ -93,7 +93,7 @@ The fixed username is `admin`. Rotating `DASHBOARD_ADMIN_PASSWORD` and restartin
 
 The parent application process is the only SQLite owner. Process-pool workers receive immutable typed inputs and return typed results; they do not open SQLite. Work and Runs left `running` after a stop are marked `interrupted` on startup and are never replayed automatically. Pending work remains scheduled.
 
-The dashboard stays available when Gateway, Zehnlabs, or Ably is unavailable and reports those conditions as readiness errors. Overview also reports whether user notifications are disabled, misconfigured, or configured without displaying the notification channel or claiming delivery was verified. `/healthz` checks only that the event loop and SQLite are responsive.
+The dashboard stays available when Gateway, Zehnlabs, or Ably is unavailable and reports those conditions as readiness errors. The Notifications card on Overview shows the current status and links to Settings. `/healthz` checks only that the event loop and SQLite are responsive.
 
 ## Trading behavior
 
@@ -114,15 +114,23 @@ Deployment settings remain environment-backed:
 - `TRADING_MODE` (`paper` or `live`);
 - `ZEHNLABS_API_KEY` and `ZEHNLABS_API_BASE_URL` for `rebalancer`;
 - `IB_USERNAME` and `IB_PASSWORD` for `ibkr-gateway` only;
-- optional notification, logging, Gateway restart, and loopback port settings in `.env.example`.
+- optional logging, Gateway restart, and loopback port settings in `.env.example`.
 
-Account-to-Strategy assignments live in SQLite, not environment variables.
+Account-to-Strategy assignments and notification settings live in SQLite.
+
+To receive Run notifications, open **Settings** on the Overview Notifications card.
+Enable notifications and choose **Ntfy** for a topic on `ntfy.sh` or **Webhook** for a
+full destination URL. Saved settings apply to the next notification.
+See [notification configuration](docs/docker.md#notification-configuration).
 
 ## Existing subscriber upgrade
 
 This release intentionally does not import `config.yaml`, scheduled JSON, manual-request files, or JSONL Run history. Before activation, compare the old `config.yaml` with the former shipped defaults and explicitly accept that custom values will be replaced by code defaults. Review and recreate pending schedules in the dashboard. Never replay a legacy manual-request file because its execution state is ambiguous. Preserve old JSONL Runs in the pre-upgrade backup for their remaining retention period.
 
 Follow [Dashboard upgrade](docs/upgrade-dashboard.md). Never operate old and new deployments against the same live Accounts at the same time.
+
+If you already use the dashboard, follow the
+[SQLite version 2 upgrade](docs/upgrade-dashboard.md#upgrade-an-existing-sqlite-installation-to-schema-version-2).
 
 ## Development and validation
 

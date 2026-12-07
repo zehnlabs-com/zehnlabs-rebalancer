@@ -1,6 +1,6 @@
 """Notifications (PRD §11).
 
-`Notifier` is the ABC; `NtfyNotifier` sends to ntfy.sh. Rendering is the pure
+`WebhookNotifier` sends to a configured HTTP endpoint. Rendering is the pure
 `render(result, context) -> Message` so it is testable without HTTP.
 """
 
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -22,11 +23,16 @@ from ..results import (
     FailureReason,
     RunSource,
 )
-from ..state.models import RetryDecision, RetryDisposition, WorkSource
+from ..state.models import (
+    NotificationPostFormat,
+    NotificationSettings,
+    RetryDecision,
+    RetryDisposition,
+    WorkSource,
+)
 
 logger = logging.getLogger(__name__)
 
-_NTFY_URL = "https://ntfy.sh"
 _MAX_BODY_BYTES = 3500
 _RETRY_SCHEDULED = "An automatic retry was scheduled."
 _NO_AUTOMATIC_RETRY = "This rebalance attempt will not be automatically retried."
@@ -355,29 +361,24 @@ class Notifier(ABC):
         raise NotImplementedError
 
 
-class NtfyNotifier(Notifier):
-    """NTF-1..5: one message per result, sent to `ntfy.sh/<channel>`."""
+class WebhookNotifier(Notifier):
+    """Post one message per Run result to the configured destination."""
 
     def __init__(
         self,
-        enabled: bool,
-        channel: str,
+        get_settings: Callable[[], NotificationSettings],
         logger: Optional[logging.Logger] = None,
     ):
-        self._enabled = enabled
-        self._channel = channel
+        self._get_settings = get_settings
         self._log = logger or logging.getLogger(__name__)
 
     async def send(self, result: AccountRunResult, context: NotificationContext) -> None:
-        if not self._enabled:
-            self._log.info("Notifications disabled; skipping")
-            return
-        if not self._channel:
-            self._log.info("USER_NOTIFICATIONS_CHANNEL not set; skipping")
-            return
-        message = render(result, context)
         try:
-            await self._post(message)
+            settings = self._get_settings()
+            if not settings.enabled:
+                self._log.info("Notifications disabled; skipping")
+                return
+            await self._post(settings, render(result, context))
         except Exception as exc:  # noqa: BLE001 - NTF-3: failures are logged, never raised
             self._log.error(
                 "Failed to send notification for %s (%s)",
@@ -385,17 +386,32 @@ class NtfyNotifier(Notifier):
                 type(exc).__name__,
             )
 
-    async def _post(self, message: Message) -> None:
-        url = f"{_NTFY_URL}/{self._channel}"
-        headers = {
-            "Title": message.title,
-            "Priority": "default",
-            "Tags": ",".join(message.tags),
-        }
+    async def _post(self, settings: NotificationSettings, message: Message) -> None:
+        post_url = settings.post_url()
         timeout = aiohttp.ClientTimeout(total=10)  # NTF-3
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(
-                url, data=message.body.encode("utf-8"), headers=headers
-            ) as response:
-                if response.status != 200:
-                    self._log.error("ntfy returned HTTP %s", response.status)
+            if settings.post_format is NotificationPostFormat.JSON:
+                request = session.post(
+                    post_url,
+                    json={
+                        "title": message.title,
+                        "message": message.body,
+                        "tags": message.tags,
+                    },
+                    allow_redirects=False,
+                )
+            else:
+                request = session.post(
+                    post_url,
+                    data=message.body.encode("utf-8"),
+                    headers={
+                        "Content-Type": "text/plain; charset=utf-8",
+                        "Title": message.title,
+                        "Priority": "default",
+                        "Tags": ",".join(message.tags),
+                    },
+                    allow_redirects=False,
+                )
+            async with request as response:
+                if not 200 <= response.status < 300:
+                    self._log.error("Notification POST returned HTTP %s", response.status)

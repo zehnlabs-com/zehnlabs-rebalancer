@@ -4,7 +4,11 @@ import logging
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock, patch
+
+from pydantic import ValidationError
+from yarl import URL
 
 _ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ / "rebalancer"))
@@ -24,16 +28,20 @@ from app.results import (  # noqa: E402
 from app.services.notification_service import (  # noqa: E402
     NotificationContext,
     NotificationKind,
-    NtfyNotifier,
+    WebhookNotifier,
     render,
 )
 from app.state.models import (  # noqa: E402
+    NotificationPostFormat,
+    NotificationProvider,
+    NotificationSettings,
     RetryDecision,
     RetryDisposition,
     WorkItem,
     WorkSource,
     WorkStatus,
 )
+from app.state.sqlite import SQLiteState  # noqa: E402
 
 ACCOUNT_ID = "U123456"
 
@@ -365,97 +373,176 @@ def _retry_context(
     )
 
 
-class NtfyNotifierTests(unittest.IsolatedAsyncioTestCase):
-    async def test_disabled_or_no_channel_skips(self):
-        notifier = NtfyNotifier(enabled=False, channel="c", logger=logging.getLogger("t"))
-        await notifier.send(base_result(), NotificationContext(kind=NotificationKind.SUCCESS))
-        notifier = NtfyNotifier(enabled=True, channel="", logger=logging.getLogger("t"))
-        await notifier.send(base_result(), NotificationContext(kind=NotificationKind.SUCCESS))
-        # no exception; nothing posted (would have needed a session)
+class NotificationSettingsTests(unittest.TestCase):
+    def test_webhook_destination_is_hidden_from_representations(self):
+        settings = NotificationSettings(
+            provider=NotificationProvider.WEBHOOK,
+            destination="https://hooks.example.test/run?key=synthetic-secret",
+        )
+        self.assertNotIn("synthetic-secret", str(settings))
 
-    async def test_one_post_per_send_with_timeout_and_headers(self):
-        class FakeResponse:
-            status = 200
+    def test_webhook_settings_reject_malformed_urls(self):
+        for destination in (
+            r"https://hooks.example.test\wrong/path",
+            "https://hooks.example.test/invalid\x00path",
+            "https://hooks.example.test/notify%zz",
+            "https://hooks.example.test/notify?token=example%",
+            "https://|.test/notify",
+            "https://hooks.example.test/path{value}",
+            "https://hooks.example.test/notify?token=a|b",
+            "https://user|name@hooks.example.test/notify",
+            "https://éxample.test/café?token=a|b",
+        ):
+            with self.subTest(destination=destination), self.assertRaisesRegex(
+                ValidationError, "Enter a valid HTTP or HTTPS"
+            ):
+                NotificationSettings(
+                    provider=NotificationProvider.WEBHOOK, destination=destination
+                )
 
-            async def __aenter__(self):
-                return self
+    def test_webhook_settings_encode_unicode_without_rewriting_escapes(self):
+        settings = NotificationSettings(
+            provider=NotificationProvider.WEBHOOK,
+            destination="https://éxample.test/café?token=a%2Fb%2Bc",
+        )
+        url = settings.post_url()
+        self.assertEqual(url.raw_host, "xn--xample-9ua.test")
+        self.assertEqual(url.raw_path_qs, "/caf%C3%A9?token=a%2Fb%2Bc")
 
-            async def __aexit__(self, *exc):
-                return False
+    def test_webhook_settings_preserve_escaped_request_target_on_ipv6(self):
+        target = "/notify%7bvalue%7D?token=a%2fb%7C+%25"
+        settings = NotificationSettings(
+            provider=NotificationProvider.WEBHOOK,
+            destination=f"http://[::1]:8080{target}",
+        )
+        url = settings.post_url()
+        self.assertEqual(url.raw_host, "::1")
+        self.assertEqual(url.port, 8080)
+        self.assertEqual(url.raw_path_qs, target)
 
-        class FakeSession:
-            last = None
+    def test_ntfy_rejects_a_path_or_query_as_the_topic(self):
+        with self.assertRaisesRegex(ValidationError, "Enter an ntfy topic"):
+            NotificationSettings(enabled=True, destination="topic?token=secret")
 
-            def __init__(self, *args, **kwargs):
-                FakeSession.last = kwargs
 
-            async def __aenter__(self):
-                return self
+class WebhookNotifierTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disabled_skips_delivery(self):
+        with patch("app.services.notification_service.aiohttp.ClientSession") as session:
+            await WebhookNotifier(NotificationSettings).send(
+                base_result(), NotificationContext(kind=NotificationKind.SUCCESS)
+            )
+        session.assert_not_called()
 
-            async def __aexit__(self, *exc):
-                return False
+    async def test_each_send_uses_latest_sqlite_settings_and_expected_payload(self):
+        url = "https://hooks.example.test/path%2Frun?callback=path%2Fto%2Fresource"
+        result = base_result()
+        context = NotificationContext(kind=NotificationKind.SUCCESS)
+        message = render(result, context)
+        logger = logging.getLogger("test_webhook_payload")
+        text_request = {
+            "data": message.body.encode("utf-8"),
+            "headers": {
+                "Content-Type": "text/plain; charset=utf-8",
+                "Title": message.title,
+                "Priority": "default",
+                "Tags": ",".join(message.tags),
+            },
+        }
+        scenarios = (
+            (
+                NotificationSettings(enabled=True, destination="synthetic-topic"),
+                URL("https://ntfy.sh/synthetic-topic"),
+                200,
+                text_request,
+            ),
+            (
+                NotificationSettings(
+                    enabled=True,
+                    provider=NotificationProvider.WEBHOOK,
+                    destination=url,
+                ),
+                URL(url, encoded=True),
+                200,
+                text_request,
+            ),
+            (
+                NotificationSettings(
+                    enabled=True,
+                    provider=NotificationProvider.WEBHOOK,
+                    destination=url,
+                    post_format=NotificationPostFormat.JSON,
+                ),
+                URL(url, encoded=True),
+                204,
+                {
+                    "json": {
+                        "title": message.title,
+                        "message": message.body,
+                        "tags": message.tags,
+                    },
+                },
+            ),
+        )
+        with TemporaryDirectory() as directory:
+            state = SQLiteState(Path(directory) / "test-rebalancer.db")
+            state.initialize()
+            notifier = WebhookNotifier(state.get_notification_settings, logger=logger)
+            for settings, target, status, payload in scenarios:
+                state.save_notification_settings(settings)
+                with self.subTest(provider=settings.provider, status=status), patch(
+                    "app.services.notification_service.aiohttp.ClientSession"
+                ) as client_session:
+                    session = MagicMock()
+                    client_session.return_value.__aenter__.return_value = session
+                    session.post.return_value.__aenter__.return_value.status = status
+                    with self.assertNoLogs(logger, level="ERROR"):
+                        await notifier.send(result, context)
+                    client_session.assert_called_once()
+                    self.assertEqual(client_session.call_args.kwargs["timeout"].total, 10)
+                    session.post.assert_called_once_with(
+                        target, allow_redirects=False, **payload
+                    )
 
-            def post(self, url, **kw):
-                self.posted = (url, kw)
-                return FakeResponse()
-
-        notifier = NtfyNotifier(enabled=True, channel="my-chan", logger=logging.getLogger("t"))
-        with patch("app.services.notification_service.aiohttp.ClientSession", FakeSession):
-            await notifier.send(base_result(), NotificationContext(kind=NotificationKind.SUCCESS))
-        self.assertEqual(FakeSession.last["timeout"].total, 10)
-        self.assertGreater(len(FakeSession.last), 0)
-
-    async def test_notification_failure_does_not_log_exception_or_topic(self):
-        notifier = NtfyNotifier(
-            enabled=True,
-            channel="synthetic-secret-topic",
-            logger=logging.getLogger("test_ntfy_exception"),
+    async def test_notification_failure_does_not_log_exception_or_url(self):
+        notifier = WebhookNotifier(
+            lambda: NotificationSettings(
+                enabled=True,
+                provider=NotificationProvider.WEBHOOK,
+                destination="https://hooks.example.test/synthetic-secret",
+            ),
+            logger=logging.getLogger("test_webhook_exception"),
         )
         with patch.object(
             notifier,
             "_post",
-            side_effect=RuntimeError("synthetic-secret-topic"),
-        ), self.assertLogs("test_ntfy_exception", level="ERROR") as captured:
+            side_effect=RuntimeError("synthetic-secret"),
+        ), self.assertLogs("test_webhook_exception", level="ERROR") as captured:
             await notifier.send(
                 base_result(), NotificationContext(kind=NotificationKind.SUCCESS)
             )
 
-        self.assertNotIn("synthetic-secret-topic", "\n".join(captured.output))
+        self.assertNotIn("synthetic-secret", "\n".join(captured.output))
 
-    async def test_non_200_response_does_not_log_topic_url(self):
-        class FakeResponse:
-            status = 503
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *exc):
-                return False
-
-        class FakeSession:
-            def __init__(self, *args, **kwargs):
-                return None
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *exc):
-                return False
-
-            def post(self, url, **kwargs):
-                return FakeResponse()
-
-        notifier = NtfyNotifier(
-            enabled=True,
-            channel="synthetic-secret-topic",
-            logger=logging.getLogger("test_ntfy_status"),
+    async def test_unsuccessful_response_does_not_log_url(self):
+        notifier = WebhookNotifier(
+            lambda: NotificationSettings(
+                enabled=True,
+                provider=NotificationProvider.WEBHOOK,
+                destination="https://hooks.example.test/synthetic-secret",
+            ),
+            logger=logging.getLogger("test_webhook_status"),
         )
-        with patch(
-            "app.services.notification_service.aiohttp.ClientSession",
-            FakeSession,
-        ), self.assertLogs("test_ntfy_status", level="ERROR") as captured:
+        with (
+            patch("app.services.notification_service.aiohttp.ClientSession") as client_session,
+            self.assertLogs("test_webhook_status", level="ERROR") as captured,
+        ):
+            session = MagicMock()
+            client_session.return_value.__aenter__.return_value = session
+            session.post.return_value.__aenter__.return_value.status = 503
             await notifier.send(
                 base_result(), NotificationContext(kind=NotificationKind.SUCCESS)
             )
 
-        self.assertNotIn("synthetic-secret-topic", "\n".join(captured.output))
+        output = "\n".join(captured.output)
+        self.assertIn("Notification POST returned HTTP 503", output)
+        self.assertNotIn("synthetic-secret", output)

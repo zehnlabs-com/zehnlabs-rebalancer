@@ -16,6 +16,7 @@ from ..accounts import AccountConfig
 from ..results import AccountRunResult, RunOutcome, RunSource, WorkAction
 from .models import (
     LoginFailure,
+    NotificationSettings,
     OnboardingInitializationResult,
     RunStart,
     RunStatus,
@@ -32,7 +33,6 @@ from .models import (
     utc_now_text,
 )
 
-SCHEMA_VERSION = 1
 RETENTION_DAYS = 30
 MAX_RUN_QUERY_LIMIT = 200
 
@@ -127,6 +127,20 @@ _SCHEMA_V1 = (
     )""",
 )
 
+_SCHEMA_V2 = (
+    """CREATE TABLE notification_settings (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        provider TEXT NOT NULL CHECK (provider IN ('ntfy', 'webhook')),
+        destination TEXT NOT NULL,
+        post_format TEXT NOT NULL CHECK (post_format IN ('text', 'json')),
+        CHECK (enabled = 0 OR length(destination) > 0),
+        CHECK (provider = 'webhook' OR post_format = 'text')
+    )""",
+)
+_SCHEMA_MIGRATIONS = (_SCHEMA_V1, _SCHEMA_V2)
+SCHEMA_VERSION = len(_SCHEMA_MIGRATIONS)
+
 _WORK_ITEM_LIST_ADAPTER = TypeAdapter(tuple[WorkItem, ...])
 _ONBOARDING_FINGERPRINT_DOMAIN = "zehnlabs-rebalancer:onboarding-configuration:v1"
 
@@ -166,16 +180,19 @@ class SQLiteState:
             raise StateError("SQLite state directory is unavailable.") from exc
         with self._connection() as connection:
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            if version < 0:
+                raise StateError("SQLite schema version cannot be negative.")
             if version > SCHEMA_VERSION:
                 raise StateError(
                     f"SQLite schema version {version} is newer than supported version {SCHEMA_VERSION}."
                 )
             self._quick_check(connection)
-            if version == 0:
+            if version < SCHEMA_VERSION:
                 try:
                     connection.execute("BEGIN")
-                    for statement in _SCHEMA_V1:
-                        connection.execute(statement)
+                    for migration in _SCHEMA_MIGRATIONS[version:]:
+                        for statement in migration:
+                            connection.execute(statement)
                     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     connection.commit()
                 except BaseException:
@@ -200,6 +217,36 @@ class SQLiteState:
             journal = str(connection.execute("PRAGMA journal_mode").fetchone()[0]).lower()
             synchronous = int(connection.execute("PRAGMA synchronous").fetchone()[0])
             return foreign_keys, journal, synchronous
+
+    def get_notification_settings(self) -> NotificationSettings:
+        with self._connection() as connection:
+            row = connection.execute(
+                """SELECT enabled, provider, destination, post_format
+                   FROM notification_settings WHERE singleton_id = 1"""
+            ).fetchone()
+        if row is None:
+            return NotificationSettings()
+        return NotificationSettings.model_validate(dict(row))
+
+    def save_notification_settings(self, settings: NotificationSettings) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """INSERT INTO notification_settings (
+                       singleton_id, enabled, provider, destination, post_format
+                   ) VALUES (1, ?, ?, ?, ?)
+                   ON CONFLICT (singleton_id) DO UPDATE SET
+                       enabled = excluded.enabled,
+                       provider = excluded.provider,
+                       destination = excluded.destination,
+                       post_format = excluded.post_format""",
+                (
+                    int(settings.enabled),
+                    settings.provider.value,
+                    settings.destination,
+                    settings.post_format.value,
+                ),
+            )
+            connection.commit()
 
     # Accounts ---------------------------------------------------------
     def list_accounts(self, trading_mode: Optional[str] = None) -> list[AccountConfig]:

@@ -20,13 +20,9 @@ release artifact. Development continues through feature branches and `main`; a p
 The first dashboard/SQLite release should be `4.0.0`. It replaces the v3 file-based operating
 interface and is therefore a major, breaking release rather than another build of `3.0.0`.
 
-Overview reports notification configuration without revealing
-`USER_NOTIFICATIONS_CHANNEL`: `Disabled` means notifications are off,
-`Misconfigured` means they are enabled without a nonblank channel, and
-`Configured` means only that both settings are present. It does not verify
-delivery. Railway variable changes are staged; changing either notification
-variable requires deploying the staged `rebalancer` change before the running
-container and Overview reflect it.
+On Overview, use the **Settings** link in the Notifications card to
+[configure Run notifications](docker.md#notification-configuration). Settings
+are stored on the `rebalancer` state volume and apply to the next notification.
 
 **Status: not yet published.** The isolated VPS paper pilot passed on November 27, 2026. The GHCR
 release workflow, Railway reference project, Railway template, clean template deployment, Railway
@@ -397,8 +393,6 @@ review contract.
   - `ZEHNLABS_API_BASE_URL=https://workers.fintech.zehnlabs.com/api/v1/strategies`
   - `LOG_LEVEL=INFO`
   - `IB_HOST=ibkr-gateway.railway.internal`
-  - `USER_NOTIFICATIONS_ENABLED=false`
-  - `USER_NOTIFICATIONS_CHANNEL=`
   - `TZ=America/New_York`
   - `RAILWAY_RUN_UID=0`
   - `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0`

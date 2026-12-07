@@ -56,6 +56,10 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertNotIn("./data", mounts)
         self.assertNotIn("IB_USERNAME", compose["services"]["rebalancer"]["environment"])
         self.assertNotIn("ZEHNLABS_API_KEY", compose["services"]["ibkr-gateway"]["environment"])
+        rebalancer_env = compose["services"]["rebalancer"]["environment"]
+        self.assertFalse(any(name.startswith("USER_NOTIFICATIONS_") for name in rebalancer_env))
+        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertNotIn("USER_NOTIFICATIONS_", env_example)
         self.assertEqual(
             compose["services"]["rebalancer"]["environment"]["TRADING_MODE"],
             compose["services"]["ibkr-gateway"]["environment"]["TRADING_MODE"],
@@ -90,8 +94,6 @@ class DeploymentContractTests(unittest.TestCase):
             "`rebalancer-state`, mounted at `/app/state`",
             "`ib-settings`, mounted at `/home/ibgateway/tws_settings`",
             "IB_HOST=ibkr-gateway.railway.internal",
-            "USER_NOTIFICATIONS_ENABLED=false",
-            "USER_NOTIFICATIONS_CHANNEL=",
             "TWS_USERID=${{shared.IB_USERNAME}}",
             "TWS_PASSWORD=${{shared.IB_PASSWORD}}",
             "TWS_USERID_PAPER=${{shared.IB_USERNAME}}",
@@ -107,6 +109,7 @@ class DeploymentContractTests(unittest.TestCase):
         ):
             self.assertIn(required, railway)
         self.assertNotIn("matching Compose", railway)
+        self.assertNotIn("USER_NOTIFICATIONS_", railway)
         self.assertNotIn("or the actual private service DNS", railway)
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

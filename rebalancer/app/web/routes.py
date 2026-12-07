@@ -11,14 +11,15 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
+from starlette.datastructures import FormData
 
 from ..accounts import AccountConfig
-from ..application import RebalancerApplication
+from ..application import NotificationSettingsChange, RebalancerApplication
 from ..results import WorkAction
 from ..run_detail_presentation import build_run_detail_view
 from ..services.account_manager import ReadinessError
 from ..services.work_manager import UnknownAccountError
-from ..state.models import WorkSource
+from ..state.models import NotificationPostFormat, NotificationProvider, WorkSource
 from ..state.sqlite import OutstandingWorkError, StateError
 from .auth import AuthenticationService, SessionContext
 
@@ -39,6 +40,42 @@ class SubmittedAccountForm:
     editable_account_ids: frozenset[str]
     field_errors: dict[str, dict[str, str]]
     error_summary: tuple[str, ...]
+
+
+def _notification_destination_field(provider: object) -> str:
+    return "topic" if provider == NotificationProvider.NTFY else "post_url"
+
+
+def _parse_notification_form(form: FormData) -> NotificationSettingsChange:
+    provider = form.get("provider")
+    return NotificationSettingsChange.model_validate(
+        {
+            "enabled": form.get("enabled") == "on",
+            "provider": provider,
+            "destination": form.get(_notification_destination_field(provider), ""),
+            "post_format": (
+                form.get("post_format", NotificationPostFormat.TEXT)
+                if provider == NotificationProvider.WEBHOOK
+                else NotificationPostFormat.TEXT
+            ),
+        }
+    )
+
+
+def _notification_field_errors(exc: ValidationError, form: FormData) -> dict[str, str]:
+    destination_field = _notification_destination_field(form.get("provider"))
+    errors = {}
+    for detail in exc.errors(include_input=False, include_url=False):
+        location = detail["loc"]
+        if not location:
+            errors[destination_field] = detail["msg"].removeprefix("Value error, ")
+        elif location[0] == "provider":
+            errors["provider"] = "Choose Ntfy or Webhook."
+        elif location[0] == "post_format":
+            errors["post_format"] = "Choose Text or JSON for the webhook format."
+        else:
+            errors[destination_field] = "Enter a topic or webhook URL as text."
+    return errors
 
 
 def build_router(
@@ -77,6 +114,23 @@ def build_router(
 
     def forbidden() -> HTMLResponse:
         return HTMLResponse("Request rejected.", status_code=403)
+
+    def notification_context(form: FormData | None = None) -> dict[str, Any]:
+        settings = application.notification_settings()
+        provider = form.get("provider") if form is not None else None
+        post_format = (
+            form.get("post_format", NotificationPostFormat.TEXT)
+            if form is not None and provider == NotificationProvider.WEBHOOK
+            else None
+        )
+        return {
+            "enabled": settings.enabled if form is None else form.get("enabled") == "on",
+            "provider": provider if provider in NotificationProvider else settings.provider,
+            "post_format": (
+                post_format if post_format in NotificationPostFormat else settings.post_format
+            ),
+            "saved_provider": settings.provider if settings.destination else None,
+        }
 
     def work_conflict(
         request: Request,
@@ -300,6 +354,48 @@ def build_router(
             request=request,
             name="readiness.html",
             context={"status": status},
+        )
+
+    @router.get("/notifications", response_class=HTMLResponse)
+    async def notifications(request: Request) -> Response:
+        session = authenticated(request)
+        if session is None:
+            return login_redirect()
+        return page(request, "notifications.html", notification_context(), session)
+
+    @router.post("/notifications", response_class=HTMLResponse)
+    async def save_notifications(request: Request) -> Response:
+        form = await request.form()
+        csrf_token = form.get("csrf_token")
+        session = auth.require_post(
+            request, csrf_token if isinstance(csrf_token, str) else ""
+        )
+        if session is None:
+            return forbidden()
+
+        try:
+            application.save_notification_settings(_parse_notification_form(form))
+        except ValidationError as exc:
+            return page(
+                request,
+                "notifications.html",
+                {**notification_context(form), "field_errors": _notification_field_errors(exc, form)},
+                session,
+                status_code=422,
+            )
+        except RuntimeError:
+            return page(
+                request,
+                "error.html",
+                {"message": "Notification settings could not be saved. Try again."},
+                session,
+                status_code=503,
+            )
+        return page(
+            request,
+            "notifications.html",
+            {**notification_context(), "message": "Notification settings saved."},
+            session,
         )
 
     @router.get("/onboarding", response_class=HTMLResponse)

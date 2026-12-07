@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% import "components.html" as ui %}
+{% block title %}Notification settings · Zehnlabs Rebalancer{% endblock %}
+{% block content %}
+{% set errors = field_errors|default({}) %}
+{% call ui.page_header(None, 'Notification settings', None) %}{% endcall %}
+
+{% if message %}{% call ui.alert('success', '') %}<p>{{ message }}</p>{% endcall %}{% endif %}
+{% if errors %}
+  {% set controls = {'provider': 'notifications-provider-ntfy', 'topic': 'notification-topic', 'post_url': 'notification-post-url', 'post_format': 'notification-post-format'} %}
+  {% call ui.alert('error', 'Check your notification settings') %}
+    <ul>
+      {% for field, error in errors.items() %}<li><a href="#{{ controls[field] }}">{{ error }}</a></li>{% endfor %}
+    </ul>
+  {% endcall %}
+{% endif %}
+
+<form method="post" action="/notifications" class="notification-settings panel">
+  <div class="panel__body stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="check-control">
+      <input type="checkbox" name="enabled" {% if enabled %}checked{% endif %}> Enable Run notifications
+    </label>
+
+    <fieldset class="notification-settings__providers">
+      <legend class="field-label">Provider</legend>
+      <div class="cluster">
+        <label class="check-control">
+          <input id="notifications-provider-ntfy" type="radio" name="provider" value="ntfy" {% if provider == 'ntfy' %}checked{% endif %}{% if errors.provider %} aria-invalid="true" aria-describedby="notification-provider-error"{% endif %}> Ntfy
+        </label>
+        <label class="check-control">
+          <input id="notifications-provider-webhook" type="radio" name="provider" value="webhook" {% if provider == 'webhook' %}checked{% endif %}{% if errors.provider %} aria-invalid="true" aria-describedby="notification-provider-error"{% endif %}> Webhook
+        </label>
+      </div>
+      {% if errors.provider %}<p id="notification-provider-error" class="field-error">{{ errors.provider }}</p>{% endif %}
+    </fieldset>
+
+    <div class="notification-settings__ntfy form-field">
+      <label for="notification-topic">Ntfy topic</label>
+      <input id="notification-topic" type="text" name="topic" maxlength="64"{% if errors.topic %} aria-invalid="true"{% endif %} aria-describedby="{% if errors.topic %}notification-topic-error {% endif %}notification-topic-help" autocomplete="off" autocapitalize="none" spellcheck="false">
+      {% if errors.topic %}<p id="notification-topic-error" class="field-error">{{ errors.topic }}</p>{% endif %}
+      <p id="notification-topic-help" class="field-help">
+        {% if saved_provider == 'ntfy' %}A topic is saved. Leave this blank to keep it.{% else %}Enter a topic on ntfy.sh using letters, numbers, dashes, or underscores.{% endif %}
+      </p>
+    </div>
+
+    <div class="notification-settings__webhook form-grid">
+      <div class="form-field form-field--full">
+        <label for="notification-post-url">POST URL</label>
+        <input id="notification-post-url" type="text" inputmode="url" name="post_url"{% if errors.post_url %} aria-invalid="true"{% endif %} aria-describedby="{% if errors.post_url %}notification-post-url-error {% endif %}notification-post-url-help" autocomplete="off" autocapitalize="none" spellcheck="false">
+        {% if errors.post_url %}<p id="notification-post-url-error" class="field-error">{{ errors.post_url }}</p>{% endif %}
+        <p id="notification-post-url-help" class="field-help">
+          {% if saved_provider == 'webhook' %}A webhook URL is saved. Leave this blank to keep it.{% else %}Enter the full HTTP or HTTPS URL.{% endif %}
+        </p>
+      </div>
+      <div class="form-field">
+        <label for="notification-post-format">Format</label>
+        <select id="notification-post-format" name="post_format"{% if errors.post_format %} aria-invalid="true"{% endif %} aria-describedby="{% if errors.post_format %}notification-post-format-error {% endif %}notification-post-format-help">
+          <option value="text" {% if post_format == 'text' %}selected{% endif %}>Text</option>
+          <option value="json" {% if post_format == 'json' %}selected{% endif %}>JSON</option>
+        </select>
+        {% if errors.post_format %}<p id="notification-post-format-error" class="field-error">{{ errors.post_format }}</p>{% endif %}
+        <p id="notification-post-format-help" class="field-help">For self-hosted ntfy, use the full topic URL and select Text.</p>
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <a class="button button--secondary" href="/">Back to Overview</a>
+      <button type="submit">Save settings</button>
+    </div>
+  </div>
+</form>
+{% endblock %}

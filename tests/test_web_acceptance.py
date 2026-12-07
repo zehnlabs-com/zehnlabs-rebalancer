@@ -46,6 +46,9 @@ from app.services.work_manager import WorkManager
 from app.presentation import format_dashboard_time
 from app.settings import RuntimeSettings
 from app.state.models import (
+    NotificationPostFormat,
+    NotificationProvider,
+    NotificationSettings,
     RunStart,
     WebSession,
     WorkItem,
@@ -392,8 +395,6 @@ class DashboardHarness:
         market_open: bool = True,
         railway_environment_id: str = "",
         zehnlabs_api_key: str = "",
-        user_notifications_enabled: bool = False,
-        user_notifications_channel: str = "",
     ):
         self.temp = tempfile.TemporaryDirectory()
         self.state = SQLiteState(Path(self.temp.name) / "state.db")
@@ -403,8 +404,6 @@ class DashboardHarness:
             dashboard_admin_password=PASSWORD,
             railway_environment_id=railway_environment_id,
             zehnlabs_api_key=zehnlabs_api_key,
-            user_notifications_enabled=user_notifications_enabled,
-            user_notifications_channel=user_notifications_channel,
         )
         self.account = AccountConfig(
             account_id=ACCOUNT_ID,
@@ -784,51 +783,170 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn('data-status="unknown"', terminal.text)
         self.assertNotIn('data-status="unavailable"', terminal.text)
 
-    def test_notification_readiness_reports_configuration_without_exposing_channel(self):
-        secret_channel = "private-notification-topic-7c9f"
-        scenarios = (
-            (
-                False,
-                secret_channel,
-                "Disabled",
-                "Notifications are disabled.",
-            ),
-            (
-                True,
-                "   ",
-                "Misconfigured",
-                "Notifications are enabled, but no notification channel is configured.",
-            ),
-            (
-                True,
-                secret_channel,
-                "Configured",
-                "Notifications are configured. Delivery has not been verified.",
-            ),
+    def test_notification_settings_require_authentication_and_csrf(self):
+        anonymous_client = self.harness.client()
+        unauthenticated = anonymous_client.get("/notifications", follow_redirects=False)
+        self.assertEqual(unauthenticated.status_code, 303)
+        self.assertEqual(unauthenticated.headers["Location"], "/login")
+        data = {"enabled": "on", "provider": "ntfy", "topic": "synthetic-test-topic"}
+        self.assertEqual(
+            anonymous_client.post("/notifications", data=data, headers={"Origin": ORIGIN}).status_code,
+            403,
+        )
+        client, csrf = self.harness.login()
+        self.assertEqual(
+            client.post("/notifications", data=data, headers={"Origin": ORIGIN}).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/notifications",
+                data={**data, "csrf_token": csrf},
+                headers={"Origin": "https://other.example.test"},
+            ).status_code,
+            403,
+        )
+        self.assertFalse(self.harness.application.notification_settings().enabled)
+
+    def test_notification_save_is_rejected_after_shutdown_begins(self):
+        settings = NotificationSettings(enabled=True, destination="synthetic-saved-topic")
+        self.harness.state.save_notification_settings(settings)
+        client, csrf = self.harness.login()
+        self.harness.application.stop_accepting()
+
+        response = client.post(
+            "/notifications",
+            data={
+                "csrf_token": csrf,
+                "provider": "ntfy",
+                "topic": "synthetic-replacement-topic",
+            },
+            headers={"Origin": ORIGIN},
         )
 
-        for enabled, channel, state, message in scenarios:
-            with self.subTest(state=state):
-                harness = DashboardHarness(
-                    user_notifications_enabled=enabled,
-                    user_notifications_channel=channel,
-                )
-                try:
-                    client, _ = harness.login()
-                    response = client.get("/")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Notification settings could not be saved.", response.text)
+        self.assertEqual(self.harness.state.get_notification_settings(), settings)
 
-                    self.assertEqual(response.status_code, 200)
-                    self.assertIn("Notifications", response.text)
-                    self.assertIn(state, response.text)
-                    self.assertIn(message, response.text)
-                    self.assertNotIn(secret_channel, response.text)
-                    if state == "Configured":
-                        self.assertIn(
-                            'class="status-badge status-badge--success" data-status="configured"',
-                            response.text,
-                        )
-                finally:
-                    harness.close()
+    def test_ntfy_settings_from_overview_are_saved_without_disclosing_topic(self):
+        client, _ = self.harness.login()
+        overview = client.get("/")
+        self.assertIn('href="/notifications"', overview.text)
+        self.assertIn("Notifications are disabled.", overview.text)
+        settings_page = client.get("/notifications")
+        self.assertEqual(settings_page.status_code, 200)
+        self.assertIn("<h1>Notification settings</h1>", settings_page.text)
+        topic = "synthetic-private-topic"
+        response = client.post(
+            "/notifications",
+            data={
+                "csrf_token": _hidden(settings_page, "csrf_token"),
+                "enabled": "on",
+                "provider": "ntfy",
+                "topic": topic,
+                "post_url": "irrelevant webhook value",
+                "post_format": "irrelevant-format",
+            },
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Notification settings saved.", response.text)
+        self.assertIn("A topic is saved.", response.text)
+        settings = self.harness.application.notification_settings()
+        self.assertTrue(settings.enabled)
+        self.assertEqual(settings.provider, NotificationProvider.NTFY)
+        self.assertEqual(settings.destination, topic)
+        self.assertEqual(settings.post_format, NotificationPostFormat.TEXT)
+
+        overview = client.get("/")
+        self.assertIn(
+            'class="status-badge status-badge--success" data-status="configured"',
+            overview.text,
+        )
+        for page in (response, overview, client.get("/readiness"), client.get("/notifications")):
+            self.assertNotIn(topic, page.text)
+
+    def test_webhook_settings_keep_private_url_when_only_format_or_enabled_changes(self):
+        client, csrf = self.harness.login()
+        private_url = "https://hooks.example.test/run?token=synthetic-private-token"
+        form = {"csrf_token": csrf, "provider": "webhook", "enabled": "on"}
+        response = client.post(
+            "/notifications",
+            data={**form, "post_url": private_url, "post_format": "json"},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("A webhook URL is saved.", response.text)
+        self.assertRegex(response.text, r'<option value="json"\s+selected>')
+        self.assertNotIn("synthetic-private-token", response.text)
+        self.assertNotIn("synthetic-private-token", client.get("/notifications").text)
+        settings = self.harness.application.notification_settings()
+        self.assertEqual(settings.provider, NotificationProvider.WEBHOOK)
+        self.assertEqual(settings.destination, private_url)
+        self.assertEqual(settings.post_format, NotificationPostFormat.JSON)
+
+        disabled = client.post(
+            "/notifications",
+            data={**form, "enabled": "", "post_url": "", "post_format": "text"},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(disabled.status_code, 200)
+        self.assertIn("Notifications are disabled.", client.get("/").text)
+        settings = self.harness.application.notification_settings()
+        self.assertFalse(settings.enabled)
+        self.assertEqual(settings.destination, private_url)
+        self.assertEqual(settings.post_format, NotificationPostFormat.TEXT)
+
+        enabled = client.post("/notifications", data=form, headers={"Origin": ORIGIN})
+        self.assertEqual(enabled.status_code, 200)
+        settings = self.harness.application.notification_settings()
+        self.assertTrue(settings.enabled)
+        self.assertEqual(settings.destination, private_url)
+        self.assertEqual(settings.post_format, NotificationPostFormat.TEXT)
+
+    def test_invalid_notification_settings_do_not_persist_or_disclose_input(self):
+        client, csrf = self.harness.login()
+        sentinels = {
+            "topic": "synthetic/invalid-topic",
+            "post_url": "https://hooks.example.test/run%zz?token=synthetic-secret%",
+            "provider": "synthetic-invalid-provider",
+            "post_format": "synthetic-invalid-format",
+        }
+        cases = (
+            ("topic", {"provider": "ntfy"}),
+            ("topic", {"provider": "ntfy", "topic": sentinels["topic"]}),
+            ("post_url", {"provider": "webhook"}),
+            ("post_url", {"provider": "webhook", "post_url": sentinels["post_url"]}),
+            ("provider", {"provider": sentinels["provider"]}),
+            ("post_format", {"provider": "webhook", "post_format": sentinels["post_format"]}),
+        )
+        original = self.harness.application.notification_settings()
+        for error_field, invalid_fields in cases:
+            with self.subTest(fields=invalid_fields):
+                response = client.post(
+                    "/notifications",
+                    data={"csrf_token": csrf, "enabled": "on", **invalid_fields},
+                    headers={"Origin": ORIGIN},
+                )
+                self.assertEqual(response.status_code, 422)
+                self.assertIn("Check your notification settings", response.text)
+                suffix = error_field.replace("_", "-")
+                error_id = f"notification-{suffix}-error"
+                control_id = (
+                    "notifications-provider-ntfy"
+                    if error_field == "provider"
+                    else f"notification-{suffix}"
+                )
+                self.assertIn(f'<li><a href="#{control_id}">', response.text)
+                self.assertIn(f'<p id="{error_id}" class="field-error">', response.text)
+                self.assertRegex(
+                    response.text,
+                    rf'<(?:input|select) id="{control_id}"[^>]*aria-invalid="true"'
+                    rf'[^>]*aria-describedby="[^"]*{error_id}[^"]*"',
+                )
+                for sentinel in sentinels.values():
+                    self.assertNotIn(sentinel, response.text)
+                self.assertEqual(self.harness.application.notification_settings(), original)
 
     def test_get_routes_do_not_mutate_domain_state_or_call_broker(self):
         preview = self.harness.application.submit_work(
@@ -838,6 +956,13 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             ACCOUNT_ID, WorkAction.REBALANCE, "purity-rebalance-token"
         ).item
         run_id = self.harness.record_successful_preview()
+        before_notifications = NotificationSettings(
+            enabled=True,
+            provider=NotificationProvider.WEBHOOK,
+            destination="https://hooks.example.test/purity",
+            post_format=NotificationPostFormat.JSON,
+        )
+        self.harness.state.save_notification_settings(before_notifications)
         client, _ = self.harness.login()
 
         before_accounts = [row.model_dump() for row in self.harness.state.list_accounts()]
@@ -849,6 +974,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         paths = (
             "/",
             "/readiness",
+            "/notifications",
             "/onboarding",
             "/accounts",
             "/accounts/add-action",
@@ -878,6 +1004,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertEqual(
             [row.model_dump() for row in self.harness.state.list_runs(limit=200)], before_runs
         )
+        self.assertEqual(self.harness.state.get_notification_settings(), before_notifications)
         self.assertEqual(self.harness.executor.broker_calls, before_broker_calls)
         self.assertEqual(self.harness.accounts.discovery_calls, before_discovery_calls)
 
