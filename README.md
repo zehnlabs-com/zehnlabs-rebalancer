@@ -129,8 +129,9 @@ Deployment settings remain environment-backed:
 Account-to-Strategy assignments and notification settings live in SQLite.
 
 To receive Run notifications, open **Settings** on the Overview Notifications card.
-Enable notifications and choose **Ntfy** for a topic on `ntfy.sh` or **Webhook** for a
-full destination URL. Saved settings apply to the next notification.
+Enable notifications and choose **Ntfy** for a public topic on `ntfy.sh` or
+**Webhook** for a full URL, including a private ntfy topic. The settings page
+includes setup instructions and payload examples. Saved settings apply to the next notification.
 See [notification configuration](docs/docker.md#notification-configuration).
 
 ## Existing subscriber upgrade

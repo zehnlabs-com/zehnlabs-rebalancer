@@ -528,11 +528,21 @@ button:not(.quiet-button):disabled:hover {
 .readiness-card p { color: var(--muted); font-size: 0.9rem; }
 .readiness-card__settings { margin-top: 0.5rem; }
 
-.notification-settings { max-width: 42rem; }
+.notification-settings, .notification-guide { max-width: 42rem; }
 .notification-settings__providers { margin: 0; padding: 0; border: 0; }
 .notification-settings:has(#notifications-provider-ntfy:checked) .notification-settings__webhook,
 .notification-settings:has(#notifications-provider-webhook:checked) .notification-settings__ntfy {
   display: none;
+}
+
+.notification-guide pre {
+  margin: 0 0 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .table-shell {

@@ -3,10 +3,13 @@
 import logging
 import sys
 import unittest
+from base64 import b64encode
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from pydantic import ValidationError
 from yarl import URL
 
@@ -502,6 +505,32 @@ class WebhookNotifierTests(unittest.IsolatedAsyncioTestCase):
                     session.post.assert_called_once_with(
                         target, allow_redirects=False, **payload
                     )
+
+    async def test_private_ntfy_url_sends_token_as_basic_auth(self):
+        token = "tk_synthetic_access_token"
+        received: list[tuple[str, str | None, str]] = []
+        result = base_result()
+        context = NotificationContext(kind=NotificationKind.SUCCESS)
+
+        async def receive(request: web.Request) -> web.Response:
+            received.append((request.path, request.headers.get("Authorization"), await request.text()))
+            return web.Response(status=204)
+
+        app = web.Application()
+        app.router.add_post("/private-topic", receive)
+        async with TestServer(app, host="127.0.0.1") as server:
+            endpoint = server.make_url("/private-topic")
+            settings = NotificationSettings(
+                enabled=True,
+                provider=NotificationProvider.WEBHOOK,
+                destination=f"http://:{token}@{endpoint.raw_authority}{endpoint.raw_path}",
+            )
+            logger = logging.getLogger("test_private_ntfy_auth")
+            with self.assertNoLogs(logger, level="ERROR"):
+                await WebhookNotifier(lambda: settings, logger=logger).send(result, context)
+
+        authorization = "Basic " + b64encode(f":{token}".encode("ascii")).decode("ascii")
+        self.assertEqual(received, [("/private-topic", authorization, render(result, context).body)])
 
     async def test_notification_failure_does_not_log_exception_or_url(self):
         notifier = WebhookNotifier(
