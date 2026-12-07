@@ -2,6 +2,11 @@
 
 The supported topology has exactly two deployable services: `rebalancer` and the pinned stock `ibkr-gateway`. `rebalancer/` remains the Python source directory; it is not a third service.
 
+Railway builds `rebalancer/Dockerfile` from the root of the GitHub repository on `main` and pulls
+the stock Gateway image by digest. Its HTTPS proxy targets only the dashboard. The application
+reaches Gateway through Railway private DNS. Each service initializes ownership of its own
+persistent volume and drops to its unprivileged runtime user. See the [Railway guide](railway.md).
+
 `rebalancer` has one Uvicorn worker and one parent Python process. That process owns FastAPI, Account and Work management, Ably subscriptions, the scheduler, the existing `ProcessPoolExecutor`, notifications, and SQLite. The explicit Linux `fork` pool remains an internal execution boundary. Workers receive immutable typed Account/configuration/run inputs and return typed results; they never receive SQLite, FastAPI, or Ably objects.
 
 SQLite at `/app/state/rebalancer.db` stores Account configuration, Work submissions and their Work Items, onboarding initialization receipts, Run history, dashboard sessions, and login throttles. Only the parent opens it. Short-lived connections use foreign keys, DELETE journaling, FULL synchronous durability, initial schema version 1, and integrity checks. SQLite files from earlier development schemas are not backward-compatible and must not be reused.

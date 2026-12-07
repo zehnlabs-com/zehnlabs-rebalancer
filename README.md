@@ -50,20 +50,30 @@ See [Docker operations](docs/docker.md) for backups, upgrades, and multi-instanc
 
 ## Railway
 
-The reviewed Railway template contract is documented in [Railway deployment](docs/railway.md). It creates exactly two one-replica services and two volumes, exposes only the dashboard through HTTPS, and uses private networking for Gateway access.
+[![Deploy to Railway](https://railway.com/button.svg)](https://railway.com/new/template/33JkWU)
 
-The template uses a public GHCR Rebalancer release pinned by version and immutable digest. Image
-auto-updates are disabled. A template update changes new installations only; an existing subscriber
-must explicitly select a tested release after taking both volume backups and reviewing its release
-notes.
+The template builds `rebalancer` from this repository's `main` branch and deploys the pinned
+stock `ibkr-gateway` image. It creates two persistent volumes, exposes the dashboard over HTTPS,
+and keeps Gateway and VNC on the private network. Use Railway Hobby or higher.
 
-The Deploy to Railway button is intentionally withheld until the Railway reference project, clean
-template deployment, and backup/restore procedure pass the remaining checks in
-[Paper acceptance](docs/paper-acceptance.md). The template will be shared directly from the README,
-not listed in Railway's public marketplace. The production-image VPS paper pilot has passed;
-Railway itself has not yet been verified.
+1. Sign in to Railway if prompted. If Railway takes you to its dashboard or generic **New Project**
+   menu after sign-in, click the button above again. On **Deploy Zehnlabs Rebalancer - IBKR**,
+   choose **New Project** if prompted, then configure both services. Supply `IB_USERNAME`,
+   `IB_PASSWORD`, and `ZEHNLABS_API_KEY`. Use separate IBKR paper credentials for your first deployment.
+2. Enter `paper` for `TRADING_MODE` on your first deployment. Enter `false` for
+   `USER_NOTIFICATIONS_ENABLED` to keep notifications off, or enter `true` and supply a unique
+   `USER_NOTIFICATIONS_CHANNEL`. Click **Save Config** for each service, then **Deploy**.
+3. After deployment, open each service's **Variables** tab to reveal or copy the generated
+   passwords. Use `rebalancer` → `DASHBOARD_ADMIN_PASSWORD` to log into the dashboard as `admin`.
+   Use `ibkr-gateway` → `VNC_PASSWORD` for [private VNC access](docs/railway.md#gateway-vnc-access).
 
-After any Railway variable change, click **Deploy** to apply the staged change. A `TRADING_MODE` change must redeploy both services from the same shared template input.
+After a Railway variable change, click **Deploy** to apply it. Change `TRADING_MODE` on
+`ibkr-gateway` and deploy the changes for both services. `rebalancer` references that value.
+
+The Railway smoke test verified service startup with synthetic inputs. Complete the
+[Railway paper acceptance checks](docs/paper-acceptance.md#remaining-railway-acceptance) before
+enabling live mode. The [Railway guide](docs/railway.md) records the template settings and upgrade
+steps.
 
 ### Mandatory post-deploy checklist
 

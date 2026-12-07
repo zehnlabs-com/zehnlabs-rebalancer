@@ -16,3 +16,6 @@ This is a breaking state-interface migration.
 Retained SQLite Run JSON from an earlier dashboard release remains readable when it lacks execution-stage or final-order-evidence fields; the dashboard labels that evidence unknown rather than reconstructing it. Changes to `USER_NOTIFICATIONS_ENABLED` or `USER_NOTIFICATIONS_CHANNEL` take effect only after the deployment is recreated or redeployed. Overview reports configuration state but does not verify delivery or reveal the channel.
 
 Never let the stopped old deployment and new deployment trade the same Account simultaneously. Rollback means stopping the new stack, confirming no broker work is active, restoring the complete old deployment and volumes, and re-verifying in paper mode.
+
+For upgrades of an existing Railway installation, follow the source deployment and volume backup
+procedure in the [Railway guide](railway.md#upgrades-and-recovery).
