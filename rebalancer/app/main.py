@@ -14,7 +14,7 @@ from .application import RebalancerApplication
 from .market_clock import MarketClock
 from .services.ably_service import AblyEventSubscriber
 from .services.account_manager import AccountManager
-from .services.notification_service import NtfyNotifier
+from .services.notification_service import WebhookNotifier
 from .services.scheduler_service import SchedulerService
 from .services.strategy_executor import StrategyExecutor
 from .services.work_manager import WorkManager
@@ -82,9 +82,8 @@ def build_application(
     state = SQLiteState(state_path)
     registry = AccountRegistry()
     clock = MarketClock(app_config.scheduler.market_open_time)
-    notifier = NtfyNotifier(
-        runtime_settings.user_notifications_enabled,
-        runtime_settings.user_notifications_channel,
+    notifier = WebhookNotifier(
+        get_settings=state.get_notification_settings,
         logger=logger,
     )
     executor = StrategyExecutor(

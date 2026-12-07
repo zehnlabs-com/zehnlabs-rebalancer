@@ -23,6 +23,9 @@ from app.results import (
     WorkAction,
 )
 from app.state.models import (
+    NotificationPostFormat,
+    NotificationProvider,
+    NotificationSettings,
     RunStatus,
     RunStart,
     WebSession,
@@ -33,6 +36,7 @@ from app.state.models import (
     utc_now_text,
 )
 from app.state.sqlite import (
+    _SCHEMA_V1,
     OutstandingWorkError,
     SCHEMA_VERSION,
     SQLiteState,
@@ -139,6 +143,7 @@ class SQLiteStateTests(unittest.TestCase):
                     "runs",
                     "web_sessions",
                     "login_failures",
+                    "notification_settings",
                     "onboarding_initializations",
                 },
             )
@@ -253,6 +258,68 @@ class SQLiteStateTests(unittest.TestCase):
             )
         self.assertEqual(self.state.connection_pragmas(), (1, "delete", 2))
 
+    def test_v1_migration_adds_empty_notification_settings_and_preserves_data(self):
+        old_path = self.path.with_name("state-v1.db")
+        with closing(sqlite3.connect(old_path)) as connection:
+            for statement in _SCHEMA_V1:
+                connection.execute(statement)
+            connection.execute("PRAGMA user_version = 1")
+            connection.commit()
+
+        old_state = SQLiteState(old_path)
+        old_state.replace_accounts("paper", [PAPER])
+        pending = self.work("migration", WorkAction.REBALANCE).model_copy(
+            update={"source": WorkSource.SCHEDULED}
+        )
+        old_state.create_work_item(pending)
+        start = self.start("migration-run")
+        old_state.start_runs([start])
+        old_state.finish_run(result(start.run_id))
+        stored_run = old_state.get_run(start.run_id)
+        self.assertIsNotNone(stored_run)
+
+        old_state.initialize()
+        old_state.initialize()
+
+        self.assertEqual(old_state.list_accounts(), [PAPER])
+        self.assertEqual(old_state.get_work_item(pending.work_id), pending)
+        self.assertEqual(old_state.get_run(start.run_id), stored_run)
+        self.assertEqual(
+            old_state.get_notification_settings(),
+            NotificationSettings(
+                enabled=False,
+                destination="",
+                post_format=NotificationPostFormat.TEXT,
+            ),
+        )
+        with closing(sqlite3.connect(old_path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(
+                connection.execute("SELECT count(*) FROM notification_settings").fetchone()[0],
+                0,
+            )
+
+    def test_notification_settings_replace_the_single_saved_record(self):
+        self.assertEqual(self.state.get_notification_settings(), NotificationSettings())
+        ntfy = NotificationSettings(enabled=True, destination="synthetic-topic")
+        self.state.save_notification_settings(ntfy)
+        self.assertEqual(SQLiteState(self.path).get_notification_settings(), ntfy)
+
+        webhook = NotificationSettings(
+            provider=NotificationProvider.WEBHOOK,
+            destination="https://hooks.example.test/notify?key=synthetic",
+            post_format=NotificationPostFormat.JSON,
+        )
+        self.state.save_notification_settings(webhook)
+        reopened = SQLiteState(self.path)
+        reopened.initialize()
+        self.assertEqual(reopened.get_notification_settings(), webhook)
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                connection.execute("SELECT count(*) FROM notification_settings").fetchone()[0],
+                1,
+            )
+
     def test_initialize_is_idempotent_and_newer_version_fails_without_change(self):
         self.state.replace_accounts("paper", [PAPER])
         self.state.initialize()
@@ -264,6 +331,14 @@ class SQLiteStateTests(unittest.TestCase):
             self.state.initialize()
         with closing(sqlite3.connect(self.path)) as connection:
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 99)
+
+    def test_initialize_rejects_a_negative_schema_version(self):
+        with closing(sqlite3.connect(self.path)) as connection:
+            connection.execute("PRAGMA user_version = -1")
+        with self.assertRaisesRegex(StateError, "cannot be negative"):
+            self.state.initialize()
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], -1)
 
     def test_replace_mode_is_atomic_preserves_other_mode_and_cancels_changed_work(self):
         self.state.replace_all_accounts([PAPER, LIVE])

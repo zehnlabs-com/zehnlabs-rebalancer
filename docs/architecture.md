@@ -7,9 +7,14 @@ the stock Gateway image by digest. Its HTTPS proxy targets only the dashboard. T
 reaches Gateway through Railway private DNS. Each service initializes ownership of its own
 persistent volume and drops to its unprivileged runtime user. See the [Railway guide](railway.md).
 
+Run notifications are optional outbound HTTP POSTs from the parent. The parent reads the saved
+settings before each notification and sends the redacted Run message as ntfy-compatible text
+or JSON. One configuration applies to all Accounts in the SQLite database. Delivery failures
+are logged without the destination and the Run record remains available in SQLite.
+
 `rebalancer` has one Uvicorn worker and one parent Python process. That process owns FastAPI, Account and Work management, Ably subscriptions, the scheduler, the existing `ProcessPoolExecutor`, notifications, and SQLite. The explicit Linux `fork` pool remains an internal execution boundary. Workers receive immutable typed Account/configuration/run inputs and return typed results; they never receive SQLite, FastAPI, or Ably objects.
 
-SQLite at `/app/state/rebalancer.db` stores Account configuration, Work submissions and their Work Items, onboarding initialization receipts, Run history, dashboard sessions, and login throttles. Only the parent opens it. Short-lived connections use foreign keys, DELETE journaling, FULL synchronous durability, initial schema version 1, and integrity checks. SQLite files from earlier development schemas are not backward-compatible and must not be reused.
+SQLite at `/app/state/rebalancer.db` stores Account configuration, notification settings, Work submissions and their Work Items, onboarding initialization receipts, Run history, dashboard sessions, and login throttles. Only the parent opens it. Short-lived connections use foreign keys, DELETE journaling, FULL synchronous durability, and integrity checks. Schema version 2 adds an empty notification settings table to version 1. New databases start at version 2.
 
 A Work submission is the durable identity of one dashboard form submission. Bulk Preview and initial-setup Work Items share that identity, while executor batches retain their separate Run `batch_id`. Initial onboarding completion also stores a durable receipt for the enabled Account configuration so replay cannot create a second initial batch after terminal Work history is pruned. Onboarding status itself remains derived from current Account rows.
 

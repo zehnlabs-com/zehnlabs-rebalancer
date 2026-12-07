@@ -13,9 +13,21 @@ This is a breaking state-interface migration.
 9. Keep legacy JSONL Run files unchanged in the pre-upgrade backup for their remaining retention period; they are not imported.
 10. Complete the paper acceptance and restore drill before live activation. Include a transition between Strategies that requires whole-share sells and buys. In Run results, follow the Account link for a configured paper Account and verify per-symbol broker evidence in **Sells** and **Buys**. Compare execution quantities and the cash reserve against the stored Run details.
 
-Retained SQLite Run JSON from an earlier dashboard release remains readable when it lacks execution-stage or final-order-evidence fields; the dashboard labels that evidence unknown rather than reconstructing it. Changes to `USER_NOTIFICATIONS_ENABLED` or `USER_NOTIFICATIONS_CHANNEL` take effect only after the deployment is recreated or redeployed. Overview reports configuration state but does not verify delivery or reveal the channel.
+Retained SQLite Run JSON from an earlier dashboard release remains readable when it lacks execution-stage or final-order-evidence fields; the dashboard labels that evidence unknown rather than reconstructing it.
 
 Never let the stopped old deployment and new deployment trade the same Account simultaneously. Rollback means stopping the new stack, confirming no broker work is active, restoring the complete old deployment and volumes, and re-verifying in paper mode.
 
-For upgrades of an existing Railway installation, follow the source deployment and volume backup
-procedure in the [Railway guide](railway.md#upgrades-and-recovery).
+## Upgrade an existing SQLite installation to schema version 2
+
+Back up the state volume before starting the new release on it. Startup adds the
+empty notification settings table to version 1 in a single schema migration.
+Existing Accounts, Runs, and pending work carry forward. Notifications start
+disabled until you enable them in **Overview → Notifications → Settings**.
+To reuse an existing `ntfy.sh` subscription, choose **Ntfy** and enter its topic
+name.
+
+To roll back to a release that supports only version 1, stop the new release and
+restore the pre-upgrade state backup before starting the older release.
+
+For Railway deployments, follow the source deployment and volume backup procedure
+in the [Railway guide](railway.md#upgrades-and-recovery).

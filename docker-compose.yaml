@@ -61,8 +61,6 @@ services:
       IB_HOST: ibkr-gateway
       ZEHNLABS_API_BASE_URL: ${ZEHNLABS_API_BASE_URL:-https://workers.fintech.zehnlabs.com/api/v1/strategies}
       ZEHNLABS_API_KEY: ${ZEHNLABS_API_KEY}
-      USER_NOTIFICATIONS_ENABLED: ${USER_NOTIFICATIONS_ENABLED:-false}
-      USER_NOTIFICATIONS_CHANNEL: ${USER_NOTIFICATIONS_CHANNEL:-}
       TZ: America/New_York
     volumes:
       - rebalancer_state:/app/state

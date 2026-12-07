@@ -11,7 +11,7 @@ The `rebalancer` process must use one embedded SQLite database for Account confi
 
 The dashboard is the management interface on both Railway and a VPS. It is always started. Railway exposes it through Railway's HTTPS domain. Docker Compose publishes it only on the host loopback interface at `127.0.0.1:18778`; the subscriber decides how to reach that loopback-only service securely.
 
-All existing portfolio calculation, order construction, broker safety checks, signal processing, retry policy, and notification behavior must remain unchanged unless this specification explicitly replaces a file-backed interface.
+All existing portfolio calculation, order construction, broker safety checks, signal processing, retry policy, and notification behavior must remain unchanged except for the changes specified here.
 
 ## 2. Hard constraints
 
@@ -63,7 +63,7 @@ Do not put SQL, allocation validation, subscription changes, scheduling decision
 `python -m app.main` must start Uvicorn on `0.0.0.0:$DASHBOARD_PORT` with exactly one worker. `DASHBOARD_PORT` is an integer deployment setting whose default is `18778`; the Compose deployment sets it to `18778`. FastAPI's lifespan must own the application lifecycle:
 
 1. Construct the immutable application configuration and environment-backed runtime settings.
-2. Open `/app/state/rebalancer.db`, initialize schema version 1 when the database is new, enable foreign keys, and run `PRAGMA quick_check`.
+2. Open `/app/state/rebalancer.db`, initialize or migrate to schema version 2, enable foreign keys, and run `PRAGMA quick_check`.
 3. Invalidate old dashboard sessions left by a previous process.
 4. Mark Work Items and Runs left in `running` state as `interrupted`; never replay them automatically.
 5. Load Account configuration for the current `TRADING_MODE` from SQLite.
@@ -102,8 +102,8 @@ Keep these responsibilities separate:
 
 - `IB_USERNAME` and `IB_PASSWORD` are passed only to `ibkr-gateway`.
 - `ZEHNLABS_API_KEY` is passed only to `rebalancer`.
-- `TRADING_MODE`, allocation URL, notification settings, logging settings, and broker connection settings remain environment-backed runtime settings.
-- Account-to-Strategy assignments are not environment variables; they live in SQLite.
+- `TRADING_MODE`, allocation URL, logging settings, and broker connection settings remain environment-backed runtime settings.
+- Account-to-Strategy assignments and notification settings live in SQLite.
 
 Changing a Railway variable creates a staged change; the subscriber must click Deploy before affected services restart with the new value. Therefore switching `TRADING_MODE` means editing the Railway variable and deploying the staged change. Accounts stored for the other mode remain in SQLite but are never active in the current mode.
 
@@ -115,7 +115,14 @@ Use Python's standard `sqlite3` module. Do not add an ORM or a database server. 
 
 Only the parent `rebalancer` process may open the database. Process-pool workers continue to receive immutable Account/configuration inputs and return typed `AccountRunResult` values. They must not receive the database path or write durable state.
 
-Use parameterized SQL, UTC RFC 3339 timestamps ending in `Z`, explicit transactions for multi-row writes, `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = DELETE`, `PRAGMA synchronous = FULL`, and `PRAGMA user_version` to identify the schema. Use UUIDv4 for `work_id`, `submission_id`, and `batch_id`. Preserve the existing `new_run_id()` format, but generate each `run_id` in the parent and pass it to the worker. The complete initial schema is version `1` and is created only when `user_version` is `0`. There are no backward-compatible SQLite schema migrations; database files created by earlier development builds are unsupported and a deployment must provision a fresh state database instead of reusing them. A database whose `user_version` is newer than the application supports must fail startup. Startup must fail rather than silently replace or recreate a database that fails `PRAGMA quick_check`.
+Use parameterized SQL, UTC RFC 3339 timestamps ending in `Z`, explicit transactions for multi-row writes, `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = DELETE`, `PRAGMA synchronous = FULL`, and `PRAGMA user_version` to identify the schema. Use UUIDv4 for `work_id`, `submission_id`, and `batch_id`. Preserve the existing `new_run_id()` format, but generate each `run_id` in the parent and pass it to the worker.
+
+The complete schema is version `2` and is created when `user_version` is `0`.
+For a version 1 database, one transaction adds the empty `notification_settings`
+table and advances `user_version` to `2`. The migration preserves existing rows,
+and the admin configures notifications in the dashboard after the upgrade. An
+unsupported newer schema or a failed `PRAGMA quick_check` stops startup. A rollback
+to a release that supports only version 1 requires the pre-upgrade state backup.
 
 Open a short-lived SQLite connection inside each state-module operation, apply the required connection PRAGMAs, commit or roll back, and close the connection before returning. State methods are synchronous, contain no `await`, and finish before any worker submission. Do not add `aiosqlite`, a thread pool, or a long-lived connection that a forked worker could inherit.
 
@@ -215,18 +222,25 @@ Replace the current source literal with a `RunSource` enum containing `signal`, 
 
 An initialization row is a durable idempotency receipt for the exact enabled Account configuration used by an onboarding finish submission. The fingerprint is a SHA-256 digest of a canonical versioned representation containing the trading mode and every enabled current-mode Account, sorted by Account ID, including Account ID, broker, Strategy, Replacement Set, `created_at`, and `updated_at`. Disabled Accounts and credentials are excluded. `created_items_json` losslessly stores the originally created typed Work Items so the aggregate submission receipt remains available after normal Work history pruning. Initialization rows are not operational history and are never removed by 30-day pruning.
 
+#### `notification_settings`
+
+At most one row holds an enable flag, the selected provider, a destination, and
+the POST format. The row applies to every Account in the database. An empty
+table represents disabled notifications. Save the configuration atomically.
+
 ### 6.3 State-module interface
 
 The SQLite state module must expose typed operations for:
 
-- initial schema creation, idempotent initialization, and integrity checking;
+- schema creation, forward migration, idempotent initialization, and integrity checking;
 - listing all Accounts or Accounts for one trading mode;
 - atomically replacing the complete Account set for one trading mode while leaving the other mode unchanged;
 - creating, reading, listing, cancelling, transitioning, and pruning terminal Work Items;
 - returning the earliest pending execution time and all due pending items;
 - starting Runs before worker submission, finishing Runs from typed results, marking unfinished Runs interrupted, querying Runs, and pruning terminal Runs older than 30 days;
 - creating, rotating, reading, expiring, deleting, and pruning dashboard sessions;
-- recording, checking, clearing, and pruning login-failure throttles.
+- recording, checking, clearing, and pruning login-failure throttles;
+- reading and atomically saving notification settings.
 
 No generic repository framework is required. Keep these operations in one cohesive state module with typed inputs and outputs.
 
@@ -316,6 +330,16 @@ Ably signal execution may continue to call the executor directly; it does not ne
 
 Update notification rendering for every new source and failure reason. Use the user-facing labels `Signal`, `Dashboard`, `Initial setup`, `Scheduled`, and `Next-open retry` for the corresponding `RunSource` values. Render `STRATEGY_BUSY` as “The strategy was already running; this request did not reach the broker.” Dashboard/scheduled busy results follow the existing failed-Run notification path; dropped duplicate Signals retain the existing log-only behavior.
 
+Before sending a Run notification, the parent reads the saved settings. With
+notifications enabled, send one HTTP POST for the Run with a ten-second timeout
+and redirects disabled. **Ntfy** posts text to `https://ntfy.sh/<topic>`. **Webhook**
+posts to a full HTTP or HTTPS URL and supports **Text** or **JSON**. Text is the
+default and sends the rendered message in a UTF-8 plain-text body with
+`Title`, `Priority: default`, and comma-separated `Tags` headers. JSON sends
+`title` and `message` strings and a `tags` array. Preserve the configured
+path and query, including percent encoding. Log delivery failures without
+exposing the destination or affecting the Run result.
+
 ### 8.3 Retention
 
 Prune terminal Run history and completed/cancelled Work Items older than 30 days after recording a Run and once during startup. Never prune pending, running, or interrupted Work Items or interrupted Runs automatically. The dashboard lists all retained Runs in descending request-time order, with Account ID ascending when request times match.
@@ -338,6 +362,8 @@ Implement these HTML routes:
 | `POST` | `/logout` | Revoke the current session. |
 | `GET` | `/` | Overview of mode, onboarding state, Gateway, Zehnlabs, Ably, notification configuration, queued activity, and recent Runs. |
 | `GET` | `/readiness` | Authenticated server-rendered Readiness fragment used while login-triggered checks are running. |
+| `GET` | `/notifications` | Show the notification settings form. |
+| `POST` | `/notifications` | Validate and save notification settings. |
 | `GET` | `/onboarding` | Redirect authenticated users to `/accounts`; retained only for old bookmarks. |
 | `POST` | `/onboarding/save` | Compatibility alias for Account saving; not linked by the dashboard. |
 | `POST` | `/onboarding/preview` | Compatibility endpoint for existing bulk Preview receipts; not linked by the dashboard. |
@@ -361,7 +387,7 @@ Implement these HTML routes:
 | `GET` | `/runs` | Complete retained Run history, newest first. |
 | `GET` | `/runs/{run_id}` | Run results with verdict, next action, timing, Account and Activity navigation, per-symbol sell and buy activity, notes, retained evidence, and safe errors. |
 
-All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF; they must not change Accounts, Work Items, Runs, schedules, or broker state.
+All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF. They must not change Accounts, Work Items, Runs, schedules, notification settings, or broker state.
 
 After successful authentication, `POST /login` must return the authenticated redirect without waiting for external I/O. If no login discovery is running, it must discard the prior transient result, mark Gateway and Zehnlabs readiness `Checking`, and attach one tracked post-response task that concurrently attempts best-effort managed-Account discovery and Strategy-catalog retrieval. An overlapping successful login must share the existing in-flight check and eventual result rather than start duplicate external calls or clear that result. A successful login after the check reaches terminal state starts a fresh check. Failure of either dependency check must not prevent the other check, reject login, or invalidate an authenticated session. Only this post-login task performs managed-Account discovery. When both checks succeed, store one transient typed login result containing the managed Accounts, Strategy catalog, and built-in Replacement Sets. Overview must poll the authenticated HTML fragment while either check is running, replace only the Readiness cards, and stop automatically when both finish. External-readiness badges expose only `Checking`, `Ready`, `Unverified`, or `Unknown`; safe messages retain the more specific internal cause.
 
@@ -391,6 +417,21 @@ Account saves affect future signals and Work Items. Disabling, deleting, or chan
 New Accounts, changed Strategies, and re-enabled Accounts require fresh allocation-access validation. Disabling or removing an Account and changing only its Replacement Set must remain available during a Zehnlabs outage; unchanged Strategies are not revalidated for those safety-oriented mutations.
 
 Overview labels the queued action count `Activity` and uses the `Ready` badge colors for `Configured` notifications. Activity lists every pending or running Account action ahead of a bounded 200-item recent terminal history. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome.
+
+The Notifications card on Overview shows **Disabled** or **Configured**.
+Its **Settings** link opens the dedicated Notifications page. **Configured**
+confirms that the saved settings passed local validation. The page provides
+an enable switch and provider choice.
+**Ntfy** accepts a topic name. **Webhook** accepts a full URL and a format of
+**Text** or **JSON**. Self-hosted ntfy uses **Webhook** with **Text**. The page
+shows whether a destination is saved. A blank destination retains its value
+when the provider is the same. Treat topics and URLs as secrets and keep them
+out of rendered HTML, status messages, and logs.
+
+Saving requires the dashboard's authenticated session and CSRF protection.
+Validate locally, reject an invalid configuration without persisting it, and
+require a valid destination when enabling notifications. Saving makes no
+external call. The next notification uses the saved settings.
 
 Run results show the recorded trading mode, Preview/live type, verdict, timing, and any required next action. The Account number links to its card when the Account is configured in the current trading mode. Keep the linked card heading visible below the sticky header. For a removed Account or a Run from another trading mode, display the Account number as text. An available Activity reference links to its Activity details. The `Refresh` link appears beneath the `Run in progress` alert while the Run is active. In Preview and live Runs, `Sells` and `Buys` use the subtitles `Sell order activity` and `Buy order activity` and show planned orders with any retained broker activity under the corresponding symbol. The Preview result explains the simulation. Notes appear as a bulleted list. While a live Run is active, Notes explain that final broker evidence is still unavailable. Expand `Details` to see the supporting Run evidence. A pure `StoredRun -> RunDetailView` interface supplies the trading interpretations. Missing evidence is labeled unknown or unavailable.
 
@@ -496,8 +537,7 @@ Provide a Railway template and README Deploy to Railway button that create:
 - a private network connection from `rebalancer` to the Gateway;
 - one public Railway HTTPS domain for port `18778` on `rebalancer` only;
 - one replica for each service;
-- required `IB_USERNAME`, `IB_PASSWORD`, `ZEHNLABS_API_KEY`, `TRADING_MODE`, and
-  `USER_NOTIFICATIONS_ENABLED` inputs, with `USER_NOTIFICATIONS_CHANNEL` optional on the form;
+- required `IB_USERNAME`, `IB_PASSWORD`, `ZEHNLABS_API_KEY`, and `TRADING_MODE` inputs;
 - one `TRADING_MODE` input on `ibkr-gateway`, referenced by `rebalancer`, so a staged mode change
   redeploys both services with the same value;
 - revealable `DASHBOARD_ADMIN_PASSWORD` and `VNC_PASSWORD` variables generated by Railway's
@@ -533,12 +573,13 @@ All existing calculation, connector, execution, notification, and safety tests m
 
 ### 13.2 SQLite tests
 
-- A new temporary database initializes to `user_version = 1` with the exact complete schema.
+- A new temporary database initializes to `user_version = 2` with the exact complete schema and notifications disabled.
+- A version 1 database migrates to version 2 with an empty notification settings table and preserves existing data.
 - Initialization is idempotent; reopening preserves Accounts, pending work, login throttles, and Runs.
 - Foreign keys are enabled on every connection.
 - Every connection uses `DELETE` journaling and `FULL` synchronous durability, closes before return, and no connection/store object crosses the process-pool seam.
 - A database with a newer unsupported `user_version` fails startup without modification.
-- A failed initial schema transaction or failed `quick_check` stops startup without recreating the file.
+- A failed schema transaction or failed `quick_check` stops startup without recreating the file.
 - Replacing one mode's Account set is atomic and leaves the other mode unchanged.
 - Invalid or injected values cannot escape parameterized queries or violate constraints.
 - Account deletion, disablement, or Strategy/Replacement-Set change cancels pending work in the Account-save transaction but retains Runs.
@@ -590,7 +631,7 @@ All existing calculation, connector, execution, notification, and safety tests m
 Use FastAPI's in-process test client with fake discovery, clock, subscriber, executor, and a temporary SQLite file.
 
 - Every route has the authentication and method behavior in the route table.
-- Crawling every `GET` route leaves Account, Work Item, Run, schedule, and broker state unchanged; session creation and idle-timestamp refresh are the only permitted writes.
+- Crawling every `GET` route leaves Account, Work Item, Run, schedule, notification settings, and broker state unchanged. Session creation and idle-timestamp refresh are the only permitted writes.
 - Wrong username and wrong password have the same status and public message.
 - Login rotates the session ID; logout, idle expiry, absolute expiry, and restart invalidation reject the old cookie.
 - Successful login immediately renders `Checking`, starts Gateway Account discovery and Zehnlabs Strategy-catalog retrieval once each after sending the redirect, and automatically replaces the Readiness fragment with terminal display states; either external failure leaves the other check independent and does not block the authenticated session. An overlapping login shares the in-flight result without duplicate calls; a later login after terminal completion starts a fresh check. No other route calls managed-Account discovery.
@@ -602,6 +643,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - Railway-mode throttling uses only valid `X-Real-IP`; missing/invalid values share the fixed unknown identity, forged `X-Forwarded-For` values are ignored, and VPS mode uses only the socket peer.
 - Authenticated HTML responses contain all required security and cache headers; CORS is not enabled.
 - Validation errors are escaped, actionable, and contain no trace, secret, SQL, or filesystem path.
+- Overview links to Notifications settings. Authenticated, CSRF-valid saves persist each provider's valid configuration, and the settings form and Overview keep destination values private. Saving makes no external call.
 - `/onboarding` redirects to `/accounts`, and no dashboard page or status copy presents a separate onboarding flow.
 - Overview `Add accounts` only navigates to Accounts. Accounts Add is disabled before/while discovery, automatically reflects completion, and enables only for a usable login result with unsaved Accounts. The Add view renders only those new Accounts as editable from the cached result, makes no external call, uses constrained Strategy dropdowns with long display names, and shows no Preview, Rebalance Now, or Schedule action until save succeeds.
 - Saved Accounts render read-only until Edit is selected; Edit opens without external discovery, hides trading actions, and preserves validation errors next to the correct fields.
@@ -626,10 +668,10 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - Compose and Railway pass one identical `TRADING_MODE` value to both services; a Railway mode change is a staged deployment of both.
 - The production health check succeeds before Account setup and does not expose configuration.
 - The Railway template definition or reproducible manifest contains the exact service, volume,
-  variable, `secret(32)`, `RAILWAY_RUN_UID`, port, replica, teardown, restart-policy, pinned image,
-  disabled auto-update, and health-check contract in section 12.3; the deployment checklist covers
+  variable, generated-secret, `RAILWAY_RUN_UID`, port, replica, teardown, restart-policy, source,
+  pinned Gateway image, and health-check contract in section 12.3. The deployment checklist covers
   backup schedules for both services.
-- Legacy-data tests cover only Account YAML imports; there are no SQLite schema migration tests. Documentation detects/explains changed `config.yaml` values and requires acceptance of code defaults, pending schedules require recreation, manual files never replay, and legacy Run files remain unchanged in the backup.
+- Test legacy Account data through the YAML import. Test SQLite migration separately as specified in section 13.2. Documentation explains changed `config.yaml` values and requires acceptance of code defaults, pending schedules require recreation, manual files never replay, and legacy Run files remain in the backup.
 
 ## 14. End-to-end acceptance scenarios
 

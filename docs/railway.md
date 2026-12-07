@@ -10,8 +10,7 @@ stock Gateway image. The template is shared by direct link.
    takes you to its dashboard or generic **New Project** menu after sign-in, reopen the form.
    Choose **New Project** on the form if prompted. Configure both services and supply the required
    credentials directly in Railway. For the initial deployment, use separate IBKR paper credentials.
-2. Enter a trading mode and choose whether to enable notifications in the required fields.
-   Save each service's configuration, then click **Deploy**.
+2. Enter a trading mode. Save each service's configuration, then click **Deploy**.
 3. Open the `rebalancer` HTTPS domain. Sign in as `admin` with `DASHBOARD_ADMIN_PASSWORD` from
    the service's **Variables** tab. Use the eye button to reveal the value or the copy button to
    copy it. The same controls are available for `VNC_PASSWORD` in `ibkr-gateway`.
@@ -27,12 +26,13 @@ higher. The template needs capacity for two services and their persistent volume
 | `IB_PASSWORD` | `ibkr-gateway` | IBKR password |
 | `TRADING_MODE` | `ibkr-gateway` | Enter `paper` for the first deployment. Use `live` after paper acceptance. |
 | `ZEHNLABS_API_KEY` | `rebalancer` | Your Zehnlabs API key |
-| `USER_NOTIFICATIONS_ENABLED` | `rebalancer` | Enter `false` to keep notifications off or `true` to opt in. |
-| `USER_NOTIFICATIONS_CHANNEL` | `rebalancer` | A unique channel name when notifications are enabled. Otherwise leave blank. |
 
 Railway stages variable edits. Click **Deploy** after editing, and deploy both affected services
-when you change `ibkr-gateway`'s `TRADING_MODE`. The Overview page reports whether notification
-settings are configured. It does not verify delivery.
+when you change `ibkr-gateway`'s `TRADING_MODE`.
+
+On Overview, use the **Settings** link in the Notifications card to
+[configure Run notifications](docker.md#notification-configuration). Settings
+are stored on the `rebalancer` state volume and apply to the next notification.
 
 ## Gateway VNC access
 
@@ -68,8 +68,6 @@ DASHBOARD_PORT=18778
 DASHBOARD_ADMIN_PASSWORD=${{secret(32)}}
 TRADING_MODE=${{ibkr-gateway.TRADING_MODE}}
 ZEHNLABS_API_KEY=
-USER_NOTIFICATIONS_ENABLED=
-USER_NOTIFICATIONS_CHANNEL=
 IB_HOST=${{ibkr-gateway.RAILWAY_PRIVATE_DOMAIN}}
 RAILWAY_RUN_UID=0
 RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0

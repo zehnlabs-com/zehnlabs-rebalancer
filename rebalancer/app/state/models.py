@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Optional
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from yarl import URL
 
 from ..accounts import AccountConfig
 from ..results import AccountRunResult, FailureReason, RunMode, RunOutcome, RunSource, WorkAction
+
+
+# RFC 3986 component characters with printable Unicode encoded after validation.
+_URI_DATA = r"(?:[A-Za-z0-9._~!$&'()*+,;=\-\x80-\U0010ffff]|%[0-9A-Fa-f]{2})"
+_URI_AUTHORITY = re.compile(
+    rf"(?:(?:{_URI_DATA}|:)*@)?"
+    rf"(?:{_URI_DATA}+|\[(?:{_URI_DATA}|:)+\])"
+    r"(?::[0-9]*)?"
+)
+_URI_PATH_QUERY_FRAGMENT = re.compile(rf"(?:{_URI_DATA}|[:@/?])*")
 
 
 def utc_now_text(now: Optional[datetime] = None) -> str:
@@ -23,6 +36,82 @@ def utc_now_text(now: Optional[datetime] = None) -> str:
 
 def parse_utc(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+class NotificationProvider(StrEnum):
+    NTFY = "ntfy"
+    WEBHOOK = "webhook"
+
+
+class NotificationPostFormat(StrEnum):
+    TEXT = "text"
+    JSON = "json"
+
+
+class NotificationSettings(BaseModel):
+    """The saved Run notification configuration for this database."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True
+    )
+
+    enabled: bool = False
+    provider: NotificationProvider = NotificationProvider.NTFY
+    destination: str = Field(default="", repr=False)
+    post_format: NotificationPostFormat = NotificationPostFormat.TEXT
+
+    @model_validator(mode="after")
+    def _validate_destination(self) -> "NotificationSettings":
+        is_ntfy = self.provider is NotificationProvider.NTFY
+        if is_ntfy and self.post_format is not NotificationPostFormat.TEXT:
+            raise ValueError("Ntfy uses the Text format.")
+        if not self.destination:
+            if self.enabled:
+                field = "an ntfy topic" if is_ntfy else "a webhook POST URL"
+                raise ValueError(f"Enter {field} to enable notifications.")
+            return self
+        if is_ntfy:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.destination):
+                raise ValueError(
+                    "Enter an ntfy topic of up to 64 letters, numbers, hyphens or underscores."
+                )
+        else:
+            self._webhook_url()
+        return self
+
+    def post_url(self) -> URL:
+        if self.provider is NotificationProvider.NTFY:
+            return URL("https://ntfy.sh") / self.destination
+        return self._webhook_url()
+
+    def _webhook_url(self) -> URL:
+        error = "Enter a valid HTTP or HTTPS webhook POST URL."
+        if any(
+            character.isspace() or not character.isprintable()
+            for character in self.destination
+        ):
+            raise ValueError(error)
+        try:
+            # Preserve the encoded path and query of signed webhook URLs.
+            url = URL(self.destination, encoded=True)
+            host = url.raw_host
+            if (
+                url.scheme not in ("http", "https")
+                or not host
+                or url.port == 0
+                or not _URI_AUTHORITY.fullmatch(url.raw_authority)
+                or not _URI_PATH_QUERY_FRAGMENT.fullmatch(url.raw_path_qs)
+                or not _URI_PATH_QUERY_FRAGMENT.fullmatch(url.raw_fragment)
+            ):
+                raise ValueError(error)
+            if not self.destination.isascii():
+                if not host.isascii():
+                    url = url.with_host(host)
+                encoded = quote(str(url), safe=":/?#[]@!$&'()*+,;=%")
+                url = URL(encoded, encoded=True)
+        except ValueError:
+            raise ValueError(error) from None
+        return url
 
 
 class WorkSource(StrEnum):

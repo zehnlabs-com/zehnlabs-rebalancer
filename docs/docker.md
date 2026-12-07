@@ -22,17 +22,21 @@ The rebalancer image includes the whole-share solver. Rebuild that service when 
 
 ## Notification configuration
 
-Overview reports user notifications as `Disabled` when they are off,
-`Misconfigured` when they are enabled without a nonblank channel, and
-`Configured` when both settings are present. It never displays
-`USER_NOTIFICATIONS_CHANNEL`, and `Configured` does not mean delivery was
-verified. After changing `USER_NOTIFICATIONS_ENABLED` or
-`USER_NOTIFICATIONS_CHANNEL` in `.env`, recreate the `rebalancer` container so
-the process receives the new environment:
+On Overview, select **Settings** in the Notifications card. Enable notifications,
+choose a destination, and save.
 
-```bash
-docker compose up -d --no-deps --force-recreate rebalancer
-```
+- **Ntfy** accepts a topic name on `ntfy.sh` and sends text.
+- **Webhook** accepts a full HTTP or HTTPS URL. Choose **Text** for self-hosted ntfy
+  and include the topic path, such as `https://ntfy.example.com/my-topic`.
+  **Text** is the default and sends a UTF-8 plain-text body with `Title`,
+  `Priority: default`, and comma-separated `Tags` headers. **JSON** sends an
+  object with `title` and `message` strings and a `tags` array.
+
+SQLite stores one notification configuration for all Accounts in that database.
+Settings apply to the next notification. The form shows whether a destination
+is saved and keeps it when you leave the destination field blank for the same
+provider. Overview reports configuration status. Saving checks the settings
+locally without sending a notification.
 
 ## Backups
 

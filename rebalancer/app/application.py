@@ -6,7 +6,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Optional, Sequence
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .accounts import AccountConfig
 from .allocations import StrategyCatalogEntry
@@ -25,6 +25,9 @@ from .services.strategy_executor import StrategyExecutor
 from .services.work_manager import WorkManager
 from .settings import RuntimeSettings
 from .state.models import (
+    NotificationPostFormat,
+    NotificationProvider,
+    NotificationSettings,
     OnboardingInitializationResult,
     StoredRun,
     WorkCreation,
@@ -38,7 +41,6 @@ from .state.sqlite import SQLiteState
 
 class NotificationState(StrEnum):
     DISABLED = "disabled"
-    MISCONFIGURED = "misconfigured"
     CONFIGURED = "configured"
 
 
@@ -68,6 +70,15 @@ class NotificationReadiness(BaseModel):
 
     state: NotificationState
     message: str
+
+
+class NotificationSettingsChange(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    enabled: bool
+    provider: NotificationProvider
+    destination: str = Field(repr=False)
+    post_format: NotificationPostFormat
 
 
 class ReadinessStatus(BaseModel):
@@ -129,6 +140,25 @@ class RebalancerApplication:
         self.executor = executor
         self.accepting_mutations = True
 
+    def notification_settings(self) -> NotificationSettings:
+        return self.state.get_notification_settings()
+
+    def save_notification_settings(self, change: NotificationSettingsChange) -> None:
+        self._require_mutations()
+        destination = change.destination
+        if not destination.strip():
+            existing = self.notification_settings()
+            if existing.provider is change.provider:
+                destination = existing.destination
+        self.state.save_notification_settings(
+            NotificationSettings(
+                enabled=change.enabled,
+                provider=change.provider,
+                destination=destination,
+                post_format=change.post_format,
+            )
+        )
+
     async def status(self) -> DashboardStatus:
         subscriber_status = await self.accounts.subscriber_status()
         pending = self.state.list_work_items(statuses=[WorkStatus.PENDING], limit=1000)
@@ -180,17 +210,10 @@ class RebalancerApplication:
                 state=ReadinessState.UNVERIFIED,
                 message="Strategy signal connectivity has not been verified.",
             )
-        if not self.settings.user_notifications_enabled:
+        if not self.notification_settings().enabled:
             notifications = NotificationReadiness(
                 state=NotificationState.DISABLED,
                 message="Notifications are disabled.",
-            )
-        elif not self.settings.user_notifications_channel.strip():
-            notifications = NotificationReadiness(
-                state=NotificationState.MISCONFIGURED,
-                message=(
-                    "Notifications are enabled, but no notification channel is configured."
-                ),
             )
         else:
             notifications = NotificationReadiness(

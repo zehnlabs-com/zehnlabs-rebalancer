@@ -56,6 +56,10 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertNotIn("./data", mounts)
         self.assertNotIn("IB_USERNAME", compose["services"]["rebalancer"]["environment"])
         self.assertNotIn("ZEHNLABS_API_KEY", compose["services"]["ibkr-gateway"]["environment"])
+        rebalancer_env = compose["services"]["rebalancer"]["environment"]
+        self.assertFalse(any(name.startswith("USER_NOTIFICATIONS_") for name in rebalancer_env))
+        env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        self.assertNotIn("USER_NOTIFICATIONS_", env_example)
         self.assertEqual(
             compose["services"]["rebalancer"]["environment"]["TRADING_MODE"],
             compose["services"]["ibkr-gateway"]["environment"]["TRADING_MODE"],
@@ -78,39 +82,40 @@ class DeploymentContractTests(unittest.TestCase):
         for required in (
             GATEWAY,
             "secret(32)",
+            "secret(8)",
             "RAILWAY_RUN_UID=0",
             "RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0",
             "RAILWAY_DEPLOYMENT_DRAINING_SECONDS=900",
-            "restart policy: `Always`",
+            "`On Failure` restart policy with up to 10 retries",
             "/healthz",
             "daily and weekly",
-            "Status: not yet published",
-            "source: `ghcr.io/zehnlabs-com/zehnlabs-rebalancer:<release>@sha256:<tested-manifest-digest>`",
-            "image auto-updates: disabled",
-            "`rebalancer-state`, mounted at `/app/state`",
-            "`ib-settings`, mounted at `/home/ibgateway/tws_settings`",
-            "IB_HOST=ibkr-gateway.railway.internal",
-            "USER_NOTIFICATIONS_ENABLED=false",
-            "USER_NOTIFICATIONS_CHANNEL=",
-            "TWS_USERID=${{shared.IB_USERNAME}}",
-            "TWS_PASSWORD=${{shared.IB_PASSWORD}}",
-            "TWS_USERID_PAPER=${{shared.IB_USERNAME}}",
-            "TWS_PASSWORD_PAPER=${{shared.IB_PASSWORD}}",
+            "GitHub source is `zehnlabs-com/zehnlabs-rebalancer` on `main`",
+            "RAILWAY_DOCKERFILE_PATH=/rebalancer/Dockerfile",
+            "`/app/state`, generate one HTTPS domain targeting `18778`",
+            "Mount a persistent volume at `/home/ibgateway/tws_settings`",
+            "IB_HOST=${{ibkr-gateway.RAILWAY_PRIVATE_DOMAIN}}",
+            "TRADING_MODE=${{ibkr-gateway.TRADING_MODE}}",
+            "TWS_USERID=${{IB_USERNAME}}",
+            "TWS_PASSWORD=${{IB_PASSWORD}}",
+            "TWS_USERID_PAPER=${{IB_USERNAME}}",
+            "TWS_PASSWORD_PAPER=${{IB_PASSWORD}}",
             "TWOFA_DEVICE=IB Key",
             "AUTO_RESTART_TIME=10:00 PM",
             "TWOFA_TIMEOUT_ACTION=restart",
             "RELOGIN_AFTER_TWOFA_TIMEOUT=yes",
-            "VNC_SERVER_PASSWORD=${{shared.VNC_PASSWORD}}",
+            "VNC_SERVER_PASSWORD=${{VNC_PASSWORD}}",
             "TIME_ZONE=America/New_York",
             "TZ=America/New_York",
             "JAVA_HEAP_SIZE=1024",
         ):
             self.assertIn(required, railway)
         self.assertNotIn("matching Compose", railway)
+        self.assertNotIn("USER_NOTIFICATIONS_", railway)
         self.assertNotIn("or the actual private service DNS", railway)
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertNotRegex(readme, r"railway\.app/(?:template|new)")
+        self.assertIn("https://railway.com/new/template/33JkWU", readme)
+        self.assertNotIn("USER_NOTIFICATIONS_", readme)
 
     def test_historical_paper_plan_is_preserved_and_superseded(self):
         plan = (ROOT / "docs" / "v3-paper-test-plan.md").read_text(encoding="utf-8")

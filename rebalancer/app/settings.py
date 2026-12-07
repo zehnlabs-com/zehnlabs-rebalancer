@@ -65,8 +65,6 @@ class RuntimeSettings(BaseModel):
     ib_port: int | None = Field(default=None, ge=1, le=65535)
     allocations_base_url: str = DEFAULT_ALLOCATIONS_BASE_URL
     zehnlabs_api_key: str = Field(default="", repr=False)
-    user_notifications_enabled: bool = False
-    user_notifications_channel: str = ""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     railway_environment_id: str = ""
 
@@ -102,12 +100,6 @@ class WorkerSettings(BaseModel):
     ib_port: int | None = Field(default=None, ge=1, le=65535)
     allocations_base_url: str
     zehnlabs_api_key: str = Field(repr=False)
-
-
-def _env_bool(value: str | None, default: bool) -> bool:
-    if value is None:
-        return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _port(environ: Mapping[str, str], name: str, default: int | None) -> int | None:
@@ -153,10 +145,6 @@ def build_settings(environ: Mapping[str, str] | None = None) -> RuntimeSettings:
             "ZEHNLABS_API_BASE_URL", DEFAULT_ALLOCATIONS_BASE_URL
         ),
         zehnlabs_api_key=env.get("ZEHNLABS_API_KEY", ""),
-        user_notifications_enabled=_env_bool(
-            env.get("USER_NOTIFICATIONS_ENABLED"), False
-        ),
-        user_notifications_channel=env.get("USER_NOTIFICATIONS_CHANNEL", ""),
         log_level=log_level,
         railway_environment_id=env.get("RAILWAY_ENVIRONMENT_ID", ""),
     )
