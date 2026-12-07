@@ -25,18 +25,25 @@ The rebalancer image includes the whole-share solver. Rebuild that service when 
 On Overview, select **Settings** in the Notifications card. Enable notifications,
 choose a destination, and save.
 
-- **Ntfy** accepts a topic name on `ntfy.sh` and sends text.
+- **Ntfy** accepts a public topic name on [ntfy.sh](https://ntfy.sh/) and sends
+  text. Choose a hard-to-guess name and subscribe to the same topic on your
+  phone or desktop.
 - **Webhook** accepts a full HTTP or HTTPS URL. Choose **Text** for self-hosted ntfy
   and include the topic path, such as `https://ntfy.example.com/my-topic`.
   **Text** is the default and sends a UTF-8 plain-text body with `Title`,
   `Priority: default`, and comma-separated `Tags` headers. **JSON** sends an
   object with `title` and `message` strings and a `tags` array.
 
+For a private topic on a paid ntfy.sh account, reserve the topic with private
+access and create an access token. Choose **Webhook** with **Text** and enter
+`https://:ACCESS_TOKEN@ntfy.sh/TOPIC`. Keep the colon before the token. Rebalancer
+uses it for HTTPS Basic authentication. [Ntfy access token documentation](https://docs.ntfy.sh/publish/#access-tokens)
+
 SQLite stores one notification configuration for all Accounts in that database.
-Settings apply to the next notification. The form shows whether a destination
-is saved and keeps it when you leave the destination field blank for the same
-provider. Overview reports configuration status. Saving checks the settings
-locally without sending a notification.
+Settings apply to the next notification. The authenticated form shows the saved
+Ntfy topic and indicates whether a webhook URL is saved. Leaving a destination
+blank keeps the value for the same provider. Overview reports configuration
+status. Saving checks the settings locally without sending a notification.
 
 ## Backups
 

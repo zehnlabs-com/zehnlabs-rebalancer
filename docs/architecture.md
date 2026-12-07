@@ -11,6 +11,8 @@ Run notifications are optional outbound HTTP POSTs from the parent. The parent r
 settings before each notification and sends the redacted Run message as ntfy-compatible text
 or JSON. One configuration applies to all Accounts in the SQLite database. Delivery failures
 are logged without the destination and the Run record remains available in SQLite.
+The authenticated settings form shows the public Ntfy topic. Webhook URLs can
+carry HTTPS Basic authentication credentials and stay out of rendered HTML.
 
 `rebalancer` has one Uvicorn worker and one parent Python process. That process owns FastAPI, Account and Work management, Ably subscriptions, the scheduler, the existing `ProcessPoolExecutor`, notifications, and SQLite. The explicit Linux `fork` pool remains an internal execution boundary. Workers receive immutable typed Account/configuration/run inputs and return typed results; they never receive SQLite, FastAPI, or Ably objects.
 

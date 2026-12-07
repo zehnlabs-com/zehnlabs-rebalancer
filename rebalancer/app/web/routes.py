@@ -126,6 +126,7 @@ def build_router(
         return {
             "enabled": settings.enabled if form is None else form.get("enabled") == "on",
             "provider": provider if provider in NotificationProvider else settings.provider,
+            "topic": settings.destination if settings.provider is NotificationProvider.NTFY else "",
             "post_format": (
                 post_format if post_format in NotificationPostFormat else settings.post_format
             ),

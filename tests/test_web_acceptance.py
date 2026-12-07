@@ -828,7 +828,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("Notification settings could not be saved.", response.text)
         self.assertEqual(self.harness.state.get_notification_settings(), settings)
 
-    def test_ntfy_settings_from_overview_are_saved_without_disclosing_topic(self):
+    def test_ntfy_settings_show_saved_topic_on_authenticated_form_only(self):
         client, _ = self.harness.login()
         overview = client.get("/")
         self.assertIn('href="/notifications"', overview.text)
@@ -836,6 +836,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         settings_page = client.get("/notifications")
         self.assertEqual(settings_page.status_code, 200)
         self.assertIn("<h1>Notification settings</h1>", settings_page.text)
+        self.assertIn('<h2 id="notification-guide-title">How notifications work</h2>', settings_page.text)
+        self.assertIn('href="https://ntfy.sh/"', settings_page.text)
+        self.assertIn("https://:ACCESS_TOKEN@ntfy.sh/TOPIC", settings_page.text)
         topic = "synthetic-private-topic"
         response = client.post(
             "/notifications",
@@ -851,7 +854,6 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertIn("Notification settings saved.", response.text)
-        self.assertIn("A topic is saved.", response.text)
         settings = self.harness.application.notification_settings()
         self.assertTrue(settings.enabled)
         self.assertEqual(settings.provider, NotificationProvider.NTFY)
@@ -863,7 +865,13 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             'class="status-badge status-badge--success" data-status="configured"',
             overview.text,
         )
-        for page in (response, overview, client.get("/readiness"), client.get("/notifications")):
+        settings_page = client.get("/notifications")
+        self.assertEqual(settings_page.headers["Cache-Control"], "no-store")
+        for page in (response, settings_page):
+            self.assertIn(f'name="topic" value="{topic}"', page.text)
+        anonymous = self.harness.client().get("/notifications", follow_redirects=False)
+        self.assertEqual(anonymous.status_code, 303)
+        for page in (overview, client.get("/readiness"), anonymous):
             self.assertNotIn(topic, page.text)
 
     def test_webhook_settings_keep_private_url_when_only_format_or_enabled_changes(self):

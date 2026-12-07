@@ -23,8 +23,9 @@ Back up the state volume before starting the new release on it. Startup adds the
 empty notification settings table to version 1 in a single schema migration.
 Existing Accounts, Runs, and pending work carry forward. Notifications start
 disabled until you enable them in **Overview → Notifications → Settings**.
-To reuse an existing `ntfy.sh` subscription, choose **Ntfy** and enter its topic
-name.
+To reuse an existing public `ntfy.sh` subscription, choose **Ntfy** and enter its
+topic name. For a private topic, use the authenticated **Webhook** URL in the
+[notification configuration guide](docker.md#notification-configuration).
 
 To roll back to a release that supports only version 1, stop the new release and
 restore the pre-upgrade state backup before starting the older release.

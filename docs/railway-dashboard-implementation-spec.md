@@ -423,10 +423,12 @@ Its **Settings** link opens the dedicated Notifications page. **Configured**
 confirms that the saved settings passed local validation. The page provides
 an enable switch and provider choice.
 **Ntfy** accepts a topic name. **Webhook** accepts a full URL and a format of
-**Text** or **JSON**. Self-hosted ntfy uses **Webhook** with **Text**. The page
-shows whether a destination is saved. A blank destination retains its value
-when the provider is the same. Treat topics and URLs as secrets and keep them
-out of rendered HTML, status messages, and logs.
+**Text** or **JSON**. The authenticated form displays the saved Ntfy topic in
+its input and indicates whether a webhook URL is saved. Webhook URLs stay out
+of rendered HTML, status messages, and logs. Overview shows status only. A blank
+destination retains its value when the provider is the same. A help card covers
+public and private ntfy topics, phone and desktop subscriptions, and example
+webhook requests. Private and self-hosted ntfy use **Webhook** with **Text**.
 
 Saving requires the dashboard's authenticated session and CSRF protection.
 Validate locally, reject an invalid configuration without persisting it, and
@@ -643,7 +645,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - Railway-mode throttling uses only valid `X-Real-IP`; missing/invalid values share the fixed unknown identity, forged `X-Forwarded-For` values are ignored, and VPS mode uses only the socket peer.
 - Authenticated HTML responses contain all required security and cache headers; CORS is not enabled.
 - Validation errors are escaped, actionable, and contain no trace, secret, SQL, or filesystem path.
-- Overview links to Notifications settings. Authenticated, CSRF-valid saves persist each provider's valid configuration, and the settings form and Overview keep destination values private. Saving makes no external call.
+- Overview links to Notifications settings and shows configuration status. The authenticated form displays the saved Ntfy topic and keeps the webhook URL private. Authenticated, CSRF-valid saves persist each provider's valid configuration without making an external call.
 - `/onboarding` redirects to `/accounts`, and no dashboard page or status copy presents a separate onboarding flow.
 - Overview `Add accounts` only navigates to Accounts. Accounts Add is disabled before/while discovery, automatically reflects completion, and enables only for a usable login result with unsaved Accounts. The Add view renders only those new Accounts as editable from the cached result, makes no external call, uses constrained Strategy dropdowns with long display names, and shows no Preview, Rebalance Now, or Schedule action until save succeeds.
 - Saved Accounts render read-only until Edit is selected; Edit opens without external discovery, hides trading actions, and preserves validation errors next to the correct fields.

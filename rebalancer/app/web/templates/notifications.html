@@ -37,10 +37,10 @@
 
     <div class="notification-settings__ntfy form-field">
       <label for="notification-topic">Ntfy topic</label>
-      <input id="notification-topic" type="text" name="topic" maxlength="64"{% if errors.topic %} aria-invalid="true"{% endif %} aria-describedby="{% if errors.topic %}notification-topic-error {% endif %}notification-topic-help" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <input id="notification-topic" type="text" name="topic" value="{{ topic }}" maxlength="64"{% if errors.topic %} aria-invalid="true"{% endif %} aria-describedby="{% if errors.topic %}notification-topic-error {% endif %}notification-topic-help" autocomplete="off" autocapitalize="none" spellcheck="false">
       {% if errors.topic %}<p id="notification-topic-error" class="field-error">{{ errors.topic }}</p>{% endif %}
       <p id="notification-topic-help" class="field-help">
-        {% if saved_provider == 'ntfy' %}A topic is saved. Leave this blank to keep it.{% else %}Enter a topic on ntfy.sh using letters, numbers, dashes, or underscores.{% endif %}
+        Use up to 64 letters, numbers, hyphens, or underscores.
       </p>
     </div>
 
@@ -55,12 +55,11 @@
       </div>
       <div class="form-field">
         <label for="notification-post-format">Format</label>
-        <select id="notification-post-format" name="post_format"{% if errors.post_format %} aria-invalid="true"{% endif %} aria-describedby="{% if errors.post_format %}notification-post-format-error {% endif %}notification-post-format-help">
+        <select id="notification-post-format" name="post_format"{% if errors.post_format %} aria-invalid="true" aria-describedby="notification-post-format-error"{% endif %}>
           <option value="text" {% if post_format == 'text' %}selected{% endif %}>Text</option>
           <option value="json" {% if post_format == 'json' %}selected{% endif %}>JSON</option>
         </select>
         {% if errors.post_format %}<p id="notification-post-format-error" class="field-error">{{ errors.post_format }}</p>{% endif %}
-        <p id="notification-post-format-help" class="field-help">For self-hosted ntfy, use the full topic URL and select Text.</p>
       </div>
     </div>
 
@@ -70,4 +69,41 @@
     </div>
   </div>
 </form>
+
+<section class="notification-guide panel" aria-labelledby="notification-guide-title">
+  <div class="panel__header"><h2 id="notification-guide-title">How notifications work</h2></div>
+  <div class="panel__body stack">
+    <div>
+      <h3>Ntfy</h3>
+      <p>Subscribe to the same topic in the ntfy app on your phone or in the ntfy web app on your desktop. The free topics on ntfy.sh are public, so choose a long, hard-to-guess topic name.</p>
+      <p>Notification messages include masked Account IDs, but never include credentials or secrets such as your broker login and dashboard password.</p>
+      <p>A ntfy paid plan is not strictly required to receive notifications, but you may still want to consider it for privacy and security reasons.</p>
+      <p><a href="https://ntfy.sh/" target="_blank" rel="noopener noreferrer">Explore ntfy and compare plans</a></p>
+    </div>
+    <div>
+      <h3>Webhook</h3>
+      <p>Rebalancer sends an HTTP POST requests to the URL you provide. Text is the default. It sends the message as plain text with separate headers for the title, priority, and tags.</p>
+      <pre aria-label="Example text POST payload"><code>Content-Type: text/plain; charset=utf-8
+Title: ✅ Rebalance complete
+Priority: default
+Tags: white_check_mark
+
+Account: DU****999
+Orders: 2 sells, 3 buys</code></pre>
+      <p>JSON sends the title, message, and tags together in the request body.</p>
+      <pre aria-label="Example JSON POST payload"><code>{
+  "title": "✅ Rebalance complete",
+  "message": "Account: DU****999\nOrders: 2 sells, 3 buys",
+  "tags": ["white_check_mark"]
+}</code></pre>
+    </div>
+    <div>
+      <h3>Private Ntfy topics</h3>
+      <p>With a paid ntfy.sh account, reserve a topic so only your account can publish and subscribe. Create an access token, select <strong>Webhook</strong> and <strong>Text</strong>, and enter this HTTPS URL with your token and topic.</p>
+      <pre><code>https://:ACCESS_TOKEN@ntfy.sh/TOPIC</code></pre>
+      <p>Keep the colon before the token. Rebalancer sends the token in the HTTP authentication header, separate from the notification message. Sign in to ntfy to subscribe to the private topic.</p>
+      <p>For self-hosted ntfy, use the full topic URL on your server and select <strong>Text</strong>.</p>
+    </div>
+  </div>
+</section>
 {% endblock %}
