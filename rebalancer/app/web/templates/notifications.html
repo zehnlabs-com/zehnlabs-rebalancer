@@ -75,14 +75,15 @@
   <div class="panel__body stack">
     <div>
       <h3>Ntfy</h3>
-      <p>Subscribe to the same topic in the ntfy app on your phone or in the ntfy web app on your desktop. The free topics on ntfy.sh are public, so choose a long, hard-to-guess topic name.</p>
-      <p>Notification messages include masked Account IDs, but never include credentials or secrets such as your broker login and dashboard password.</p>
-      <p>A ntfy paid plan is not strictly required to receive notifications, but you may still want to consider it for privacy and security reasons.</p>
+      <p>Subscribe to the same topic in the ntfy app on your phone and/or in the ntfy web app on your desktop.</p>      
+      <p>A ntfy paid plan is not strictly required, but you may still want to consider it for privacy and security reasons. The free topics on ntfy.sh are public, so choose a long, hard-to-guess topic name. Alternatively you can get a paid account for private topics. See below for more information.</p>
+      <p><i>Notification messages include masked Account IDs, but never include credentials or secrets.</i></p>
       <p><a href="https://ntfy.sh/" target="_blank" rel="noopener noreferrer">Explore ntfy and compare plans</a></p>
     </div>
     <div>
       <h3>Webhook</h3>
-      <p>Rebalancer sends an HTTP POST requests to the URL you provide. Text is the default. It sends the message as plain text with separate headers for the title, priority, and tags.</p>
+      <p>Rebalancer sends HTTP POST requests to the URL you provide. Format determines whether the request is sent as text or JSON.</p>
+      <p>Sample Text Payload:</p>
       <pre aria-label="Example text POST payload"><code>Content-Type: text/plain; charset=utf-8
 Title: ✅ Rebalance complete
 Priority: default
@@ -90,7 +91,7 @@ Tags: white_check_mark
 
 Account: DU****999
 Orders: 2 sells, 3 buys</code></pre>
-      <p>JSON sends the title, message, and tags together in the request body.</p>
+      <p>Sample JSON Payload:</p>
       <pre aria-label="Example JSON POST payload"><code>{
   "title": "✅ Rebalance complete",
   "message": "Account: DU****999\nOrders: 2 sells, 3 buys",
