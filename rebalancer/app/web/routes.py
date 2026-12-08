@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -44,6 +45,14 @@ class SubmittedAccountForm:
 
 def _notification_destination_field(provider: object) -> str:
     return "topic" if provider == NotificationProvider.NTFY else "post_url"
+
+
+def account_sort_key(account_id: str) -> tuple[tuple[int, int | str], ...]:
+    """Order account numbers alphanumerically, comparing digit runs by value."""
+    return tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in re.split(r"(\d+)", account_id)
+    )
 
 
 def _parse_notification_form(form: FormData) -> NotificationSettingsChange:
@@ -169,7 +178,7 @@ def build_router(
             "replacement_set": "Replacement Set",
             "enabled": "Enabled",
         }
-        for account_id in sorted(ids):
+        for account_id in sorted(ids, key=account_sort_key):
             strategy = str(form.get(f"strategy_{account_id}", ""))
             replacement = str(form.get(f"replacement_{account_id}", "")) or None
             row = AccountFormRow(
@@ -223,7 +232,7 @@ def build_router(
         discovered = set(discovery.accounts) if discovery is not None else set()
         rows = list(rows_override or ())
         if rows_override is None:
-            for account_id in sorted(set(stored) | discovered):
+            for account_id in sorted(set(stored) | discovered, key=account_sort_key):
                 account = stored.get(account_id)
                 rows.append(
                     AccountFormRow(

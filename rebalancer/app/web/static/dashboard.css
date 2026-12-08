@@ -204,15 +204,15 @@ p:last-child, ul:last-child, ol:last-child, dl:last-child { margin-bottom: 0; }
 }
 
 .mode-badge--preview, .mode-badge--paper {
-  border-color: var(--brand-200);
-  background: var(--brand-50);
-  color: var(--brand-800);
+  border-color: var(--border);
+  background: var(--surface-subtle);
+  color: var(--muted);
 }
 
 .mode-badge--live {
-  border-color: var(--danger-border);
-  background: var(--danger-bg);
-  color: var(--danger);
+  border-color: var(--success-border);
+  background: var(--success-bg);
+  color: var(--success);
 }
 
 .status-badge, .label-badge { padding: 0.36rem 0.62rem; }
@@ -528,8 +528,22 @@ button:not(.quiet-button):disabled:hover {
 .readiness-card p { color: var(--muted); font-size: 0.9rem; }
 .readiness-card__settings { margin-top: 0.5rem; }
 
-.notification-settings, .notification-guide { max-width: 42rem; }
+.notification-layout {
+  display: grid;
+  grid-template-columns: minmax(20rem, 0.85fr) minmax(0, 1.15fr);
+  align-items: start;
+  gap: 1.5rem;
+}
+
+.notification-layout > .panel { margin-top: 0; }
 .notification-settings__providers { margin: 0; padding: 0; border: 0; }
+
+.notification-settings__providers legend { margin-bottom: 0.4rem; }
+
+.notification-guide__section + .notification-guide__section {
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}
 .notification-settings:has(#notifications-provider-ntfy:checked) .notification-settings__webhook,
 .notification-settings:has(#notifications-provider-webhook:checked) .notification-settings__ntfy {
   display: none;
@@ -938,6 +952,14 @@ fieldset.account-card {
   gap: 1rem;
   color: var(--muted-light);
   font-size: 0.78rem;
+}
+
+@media (min-width: 60rem) {
+  .notification-layout__column { position: sticky; top: 6rem; }
+}
+
+@media (max-width: 60rem) {
+  .notification-layout { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 68rem) {

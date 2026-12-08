@@ -3,8 +3,10 @@
 {% block title %}Notification settings · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
 {% set errors = field_errors|default({}) %}
-{% call ui.page_header(None, 'Notification settings', None) %}{% endcall %}
+{% call ui.page_header(None, 'Notification settings', 'Choose where Run results are sent, and review how each provider works.') %}{% endcall %}
 
+<div class="notification-layout">
+<div class="notification-layout__column">
 {% if message %}{% call ui.alert('success', '') %}<p>{{ message }}</p>{% endcall %}{% endif %}
 {% if errors %}
   {% set controls = {'provider': 'notifications-provider-ntfy', 'topic': 'notification-topic', 'post_url': 'notification-post-url', 'post_format': 'notification-post-format'} %}
@@ -16,6 +18,9 @@
 {% endif %}
 
 <form method="post" action="/notifications" class="notification-settings panel">
+  <div class="panel__header">
+    <div><h2>Delivery</h2><p>Where Run notifications are sent.</p></div>
+  </div>
   <div class="panel__body stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="check-control">
@@ -69,18 +74,19 @@
     </div>
   </div>
 </form>
+</div>
 
 <section class="notification-guide panel" aria-labelledby="notification-guide-title">
-  <div class="panel__header"><h2 id="notification-guide-title">How notifications work</h2></div>
+  <div class="panel__header"><div><h2 id="notification-guide-title">How notifications work</h2><p>Setup notes for each provider.</p></div></div>
   <div class="panel__body stack">
-    <div>
+    <div class="notification-guide__section">
       <h3>Ntfy</h3>
       <p>Subscribe to the same topic in the ntfy app on your phone and/or in the ntfy web app on your desktop.</p>      
       <p>A ntfy paid plan is not strictly required, but you may still want to consider it for privacy and security reasons. The free topics on ntfy.sh are public, so choose a long, hard-to-guess topic name. Alternatively you can get a paid account for private topics. See below for more information.</p>
       <p><i>Notification messages include masked Account IDs, but never include credentials or secrets.</i></p>
       <p><a href="https://ntfy.sh/" target="_blank" rel="noopener noreferrer">Explore ntfy and compare plans</a></p>
     </div>
-    <div>
+    <div class="notification-guide__section">
       <h3>Webhook</h3>
       <p>Rebalancer sends HTTP POST requests to the URL you provide. Format determines whether the request is sent as text or JSON.</p>
       <p>Sample Text Payload:</p>
@@ -98,7 +104,7 @@ Orders: 2 sells, 3 buys</code></pre>
   "tags": ["white_check_mark"]
 }</code></pre>
     </div>
-    <div>
+    <div class="notification-guide__section">
       <h3>Private Ntfy topics</h3>
       <p>With a paid ntfy.sh account, reserve a topic so only your account can publish and subscribe. Create an access token, select <strong>Webhook</strong> and <strong>Text</strong>, and enter this HTTPS URL with your token and topic.</p>
       <pre><code>https://:ACCESS_TOKEN@ntfy.sh/TOPIC</code></pre>
@@ -107,4 +113,5 @@ Orders: 2 sells, 3 buys</code></pre>
     </div>
   </div>
 </section>
+</div>
 {% endblock %}

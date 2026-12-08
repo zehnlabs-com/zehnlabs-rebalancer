@@ -12,6 +12,9 @@
   single-account update subscription with one targeted multi-account subscription per connection.
 - Stopped failed Dashboard and Initial setup Runs from creating automatic next-open retries;
   Signal-triggered Runs retain retry-once behavior.
+- Dashboard polish: Notification settings places the delivery form beside the provider guide on
+  desktop, the header mode badge is green when live and grey when paper, account card actions
+  share one button style, and Accounts are listed in ascending account-number order.
 
 ## 3.0.0 — Rebalancer refactor
 

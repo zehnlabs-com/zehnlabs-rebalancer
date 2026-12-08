@@ -2071,6 +2071,41 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertNotIn("Go to Accounts", after.text)
         self.assertNotIn("onboarding", after.text.lower())
 
+    def test_accounts_are_listed_in_alphanumeric_account_order(self):
+        client, _csrf = self.harness.login()
+        self.harness.state.replace_accounts(
+            "paper",
+            [
+                AccountConfig(
+                    account_id=account_id,
+                    type="paper",
+                    enabled=True,
+                    strategy_name="strategy-one",
+                )
+                for account_id in ("DU1000", "DU999", "U3", "DU9", "DU9999")
+            ],
+        )
+
+        page = client.get("/accounts")
+
+        self.assertEqual(
+            re.findall(r"<legend>([^<]+)</legend>", page.text),
+            ["DU9", "DU999", "DU1000", "DU9999", "U3"],
+        )
+
+    def test_account_card_actions_share_the_schedule_button_style(self):
+        client, _csrf = self.harness.login()
+
+        page = client.get("/accounts")
+
+        for action in ("preview", "rebalance", "schedule"):
+            with self.subTest(action=action):
+                self.assertIn(
+                    f'<a class="button button--text button--small" '
+                    f'href="/accounts/{ACCOUNT_ID}/{action}"',
+                    page.text,
+                )
+
     def test_empty_overview_add_accounts_only_navigates_to_accounts(self):
         fresh = DashboardHarness(
             include_account=False,

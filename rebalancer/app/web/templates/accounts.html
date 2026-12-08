@@ -79,8 +79,8 @@
 
         {% if stored and row.enabled and not editing %}
         <div class="account-card__actions" aria-label="Actions for account {{ row.account_id }}">
-          <a class="button button--small" href="/accounts/{{ row.account_id }}/preview">Preview</a>
-          <a class="button button--secondary button--small" href="/accounts/{{ row.account_id }}/rebalance">Rebalance</a>
+          <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/preview">Preview</a>
+          <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/rebalance">Rebalance</a>
           <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/schedule">Schedule</a>
         </div>
         {% endif %}
