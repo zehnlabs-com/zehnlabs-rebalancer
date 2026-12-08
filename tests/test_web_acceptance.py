@@ -469,9 +469,10 @@ class DashboardHarness:
         account: AccountConfig | None = None,
         *,
         run_id: str | None = None,
+        requested_at: datetime | None = None,
     ) -> str:
         selected = account or self.account
-        requested = self.clock.now() + timedelta(seconds=1)
+        requested = requested_at or (self.clock.now() + timedelta(seconds=1))
         started = utc_now_text(requested)
         finished = utc_now_text(requested + timedelta(seconds=1))
         selected_run_id = run_id or f"acceptance-preview-{selected.account_id}"
@@ -538,12 +539,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             f"/accounts/{ACCOUNT_ID}/schedule",
             f"/accounts/{ACCOUNT_ID}/remove",
             f"/accounts/{ACCOUNT_ID}/edit",
+            f"/accounts/{ACCOUNT_ID}/view",
+            f"/accounts/{ACCOUNT_ID}/activity",
+            f"/accounts/{ACCOUNT_ID}/runs",
             "/accounts/export",
-            f"/accounts/{ACCOUNT_ID}/remove",
-            "/work",
-            "/work/submissions/not-a-submission-id",
             "/work/not-a-work-id",
-            "/runs",
             "/runs/not-a-run-id",
         )
         for path in protected_gets:
@@ -574,15 +574,21 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             ("GET", "/logout"),
             ("POST", "/healthz"),
             ("POST", "/accounts"),
-            ("POST", "/work"),
-            ("POST", "/runs"),
+            ("POST", f"/accounts/{ACCOUNT_ID}/view"),
+            ("POST", f"/accounts/{ACCOUNT_ID}/runs"),
         ):
             with self.subTest(method=method, path=path):
                 self.assertEqual(client.request(method, path).status_code, 405)
 
-        for removed_path in ("/onboarding/discover", "/accounts/discover"):
+        for removed_path in (
+            "/onboarding/discover",
+            "/accounts/discover",
+            "/work",
+            "/runs",
+            "/work/submissions/not-a-submission-id",
+        ):
             with self.subTest(removed_path=removed_path):
-                self.assertEqual(client.post(removed_path).status_code, 404)
+                self.assertEqual(client.get(removed_path).status_code, 404)
 
     def test_authenticated_html_security_headers_and_no_cors(self):
         client, _ = self.harness.login()
@@ -990,12 +996,12 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             f"/accounts/{ACCOUNT_ID}/rebalance",
             f"/accounts/{ACCOUNT_ID}/schedule",
             f"/accounts/{ACCOUNT_ID}/edit",
+            f"/accounts/{ACCOUNT_ID}/view",
+            f"/accounts/{ACCOUNT_ID}/activity",
+            f"/accounts/{ACCOUNT_ID}/runs",
             "/accounts/export",
-            "/work",
-            f"/work/submissions/{preview.submission_id}",
             f"/work/{preview.work_id}",
             f"/work/{rebalance.work_id}",
-            "/runs",
             f"/runs/{run_id}",
         )
         for path in paths:
@@ -1111,7 +1117,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
-        self.assertEqual(accepted.status_code, 303)
+        self.assertEqual(accepted.status_code, 200)
+        self.assertIn("Setup complete.", accepted.text)
         work = self.harness.state.list_work_items(limit=200)
         self.assertEqual(len(work), 1)
         self.assertEqual(work[0].action, WorkAction.REBALANCE)
@@ -1262,7 +1269,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(self.harness.executor.broker_calls, 0)
 
-    def test_activity_keeps_pending_actions_ahead_of_bounded_history(self):
+    def test_account_activity_keeps_current_actions_ahead_of_paged_history(self):
         for index in range(205):
             token = f"historical-action-{index}"
             item = WorkItem(
@@ -1284,17 +1291,292 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             WorkAction.PREVIEW,
             "current-pending-action",
         ).item
+        client, _ = self.harness.login()
 
-        activity = self.harness.application.list_work()
+        first = client.get(f"/accounts/{ACCOUNT_ID}/activity")
+        self.assertEqual(first.status_code, 200)
+        self.assertIn(pending.work_id, first.text)
+        self.assertEqual(first.text.count("historical-action-"), 50)
+        self.assertIn("Next", first.text)
+        self.assertNotIn(">Previous<", first.text)
 
-        self.assertEqual(activity[0].work_id, pending.work_id)
-        self.assertEqual(len(activity), 201)
+        second = client.get(f"/accounts/{ACCOUNT_ID}/activity?page=2")
+        self.assertEqual(second.text.count("historical-action-"), 50)
+        self.assertIn(pending.work_id, second.text)
+        self.assertIn(">Previous<", second.text)
+
+        last = client.get(f"/accounts/{ACCOUNT_ID}/activity?page=5")
+        self.assertEqual(last.text.count("historical-action-"), 5)
+        self.assertNotIn(">Next<", last.text)
+
+        self.assertEqual(
+            client.get(f"/accounts/{ACCOUNT_ID}/activity?page=not-a-number").status_code, 200
+        )
+
+    def test_navigation_no_longer_exposes_global_history_pages(self):
+        client, _csrf = self.harness.login()
+        overview = client.get("/")
+        self.assertNotIn('<a href="/work"', overview.text)
+        self.assertNotIn('<a href="/runs"', overview.text)
+        self.assertNotIn("View all runs", overview.text)
+
+        accounts = client.get("/accounts")
+        self.assertIn(f'href="/accounts/{ACCOUNT_ID}/view">Details</a>', accounts.text)
+
+    def test_view_more_appears_only_past_the_preview_cap_or_window(self):
+        for index in range(10):
+            self.harness.record_successful_preview(run_id=f"recent-{index}")
+        client, _ = self.harness.login()
+
+        self.assertEqual(client.get(f"/accounts/{ACCOUNT_ID}/view").text.count(">View more</a>"), 0)
+
+        self.harness.record_successful_preview(run_id="recent-10")
+        capped = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        self.assertEqual(capped.count(">View more</a>"), 1)
+        self.assertIn(f'aria-label="View more runs for account {ACCOUNT_ID}"', capped)
+
+    def test_activity_preview_window_excludes_older_records(self):
+        old = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.REBALANCE, "window-old"
+        ).item
+        self.harness.state.cancel_work_item(
+            old.work_id, "old", now=datetime.now(timezone.utc) - timedelta(days=8)
+        )
+        client, _ = self.harness.login()
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        self.assertNotIn(old.work_id, view)
+        self.assertIn("No activity in the last seven days", view)
+        self.assertIn(f'aria-label="View more activity for account {ACCOUNT_ID}"', view)
+
+        history = client.get(f"/accounts/{ACCOUNT_ID}/activity").text
+        self.assertIn(old.work_id, history)
+        self.assertIn("<th scope=\"col\">Finished</th>", history)
+
+        recent = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.PREVIEW, "window-recent"
+        ).item
+        self.harness.state.cancel_work_item(recent.work_id, "recent")
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        self.assertIn(recent.work_id, view)
+        self.assertNotIn("No activity in the last seven days", view)
+
+    def test_history_pages_cover_every_record_without_duplicates(self):
+        now = datetime.now(timezone.utc)
+        for index in range(51):
+            token = f"page-activity-{index:03d}"
+            self.harness.state.create_work_item(
+                WorkItem(
+                    work_id=token,
+                    submission_id=f"sub-{token}",
+                    account_id=ACCOUNT_ID,
+                    action=WorkAction.PREVIEW,
+                    source=WorkSource.DASHBOARD,
+                    status=WorkStatus.PENDING,
+                    execute_at=utc_now_text(now - timedelta(days=1)),
+                    request_token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                    created_at=utc_now_text(now - timedelta(days=1)),
+                )
+            )
+            self.harness.state.cancel_work_item(
+                token, "done", now=now - timedelta(days=1)
+            )
+            self.harness.record_successful_preview(
+                run_id=f"page-run-{index:03d}",
+                requested_at=now - timedelta(days=1, seconds=index),
+            )
+        client, _ = self.harness.login()
+
+        activity_ids: list[str] = []
+        run_ids: list[str] = []
+        for page in (1, 2):
+            activity_ids.extend(
+                re.findall(
+                    r'href="/work/([^"]+)"',
+                    client.get(f"/accounts/{ACCOUNT_ID}/activity?page={page}").text,
+                )
+            )
+            run_ids.extend(
+                re.findall(
+                    r'href="/runs/([^"]+)"',
+                    client.get(f"/accounts/{ACCOUNT_ID}/runs?page={page}").text,
+                )
+            )
+
+        self.assertEqual((len(activity_ids), len(set(activity_ids))), (51, 51))
+        self.assertEqual((len(run_ids), len(set(run_ids))), (51, 51))
+
+    def test_account_view_caps_the_window_and_labels_time(self):
+        now = datetime.now(timezone.utc)
+        for index in range(11):
+            token = f"cap-{index:02d}"
+            self.harness.state.create_work_item(
+                WorkItem(
+                    work_id=token,
+                    submission_id=f"sub-{token}",
+                    account_id=ACCOUNT_ID,
+                    action=WorkAction.PREVIEW,
+                    source=WorkSource.DASHBOARD,
+                    status=WorkStatus.PENDING,
+                    execute_at=utc_now_text(now - timedelta(hours=index + 1)),
+                    request_token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                    created_at=utc_now_text(now - timedelta(hours=index + 1)),
+                )
+            )
+            self.harness.state.cancel_work_item(
+                token, "done", now=now - timedelta(hours=index + 1)
+            )
+        self.harness.record_successful_preview(
+            run_id="only-old-run", requested_at=now - timedelta(days=10)
+        )
+        client, _ = self.harness.login()
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+
+        self.assertIn('<th scope="col">Time</th>', view)
+        self.assertEqual(view.count('href="/work/'), 10)
+        self.assertIn('aria-label="View more activity for account', view)
+        self.assertIn("No Runs in the last seven days", view)
+        self.assertIn('aria-label="View more runs for account', view)
+
+    def test_history_pages_bound_page_numbers(self):
+        client, _ = self.harness.login()
+        for query in ("page=0", "page=-3", "page=abc", "page=1000000000000000000000000"):
+            with self.subTest(query=query):
+                self.assertEqual(
+                    client.get(f"/accounts/{ACCOUNT_ID}/activity?{query}").status_code, 200
+                )
+                self.assertEqual(
+                    client.get(f"/accounts/{ACCOUNT_ID}/runs?{query}").status_code, 200
+                )
+
+    def test_history_pages_require_the_current_mode_account(self):
+        other = DashboardHarness(trading_mode="live")
+        try:
+            other.state.replace_accounts(
+                "paper",
+                [
+                    AccountConfig(
+                        account_id="U7654321",
+                        type="paper",
+                        strategy_name="strategy-one",
+                    )
+                ],
+            )
+            client, _ = other.login()
+            for suffix in ("view", "activity", "runs"):
+                with self.subTest(suffix=suffix):
+                    self.assertEqual(
+                        client.get(f"/accounts/U7654321/{suffix}").status_code, 404
+                    )
+        finally:
+            other.close()
+
+    def test_removed_account_history_is_unreachable(self):
+        client, csrf = self.harness.login()
+        removed = client.post(
+            f"/accounts/{ACCOUNT_ID}/remove",
+            data={"csrf_token": csrf},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(removed.status_code, 200)
+
+        for suffix in ("view", "activity", "runs"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(client.get(f"/accounts/{ACCOUNT_ID}/{suffix}").status_code, 404)
+
+    def test_preview_confirmation_uses_its_own_banner_title(self):
+        self.harness.record_successful_preview()
+        client, csrf = self.harness.login()
+
+        response = client.post(
+            "/onboarding/preview",
+            data={"csrf_token": csrf, "request_token": "banner-title"},
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('<strong class="alert__title">Preview requested</strong>', response.text)
+        self.assertNotIn("Accounts updated", response.text)
+
+    def test_account_view_shows_recent_window_with_history_links(self):
+        recent = self.harness.record_successful_preview(run_id="recent-preview")
+        old = self.harness.record_successful_preview(
+            run_id="old-preview",
+            requested_at=datetime.now(timezone.utc) - timedelta(days=10),
+        )
+        client, _csrf = self.harness.login()
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view")
+        self.assertEqual(view.status_code, 200)
+        self.assertIn(f'href="/runs/{recent}"', view.text)
+        self.assertNotIn(f'href="/runs/{old}"', view.text)
+        self.assertEqual(view.text.count(">View more</a>"), 1)
+        self.assertIn(f'href="/accounts/{ACCOUNT_ID}/runs"', view.text)
+        self.assertIn(f'aria-label="View more runs for account {ACCOUNT_ID}"', view.text)
+
+        history = client.get(f"/accounts/{ACCOUNT_ID}/runs")
+        self.assertIn(f'href="/runs/{recent}"', history.text)
+        self.assertIn(f'href="/runs/{old}"', history.text)
+
+    def test_account_card_shows_last_run_and_queued_action(self):
+        self.harness.record_successful_preview()
+        self.harness.application.submit_work(ACCOUNT_ID, WorkAction.PREVIEW, "card-pending")
+        client, _csrf = self.harness.login()
+
+        accounts = client.get("/accounts").text
+
+        self.assertIn("Last run: Previewed", accounts)
+        self.assertIn("Queued: Preview", accounts)
+
+    def test_detail_back_links_target_the_account_view(self):
+        item = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.REBALANCE, "back-link-run"
+        ).item
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="back-link-run-id",
+            batch_id="back-link-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_work_batch(
+            [WorkRunStart(work_id=item.work_id, run=start)], requested
+        )
+        client, csrf = self.harness.login()
+
+        self.assertIn(
+            f'href="/accounts/{ACCOUNT_ID}/view">Back to account</a>',
+            client.get(f"/runs/{start.run_id}").text,
+        )
+        self.assertIn(
+            f'href="/accounts/{ACCOUNT_ID}/view">Back to account</a>',
+            client.get(f"/work/{item.work_id}").text,
+        )
+
+        client.post(
+            f"/accounts/{ACCOUNT_ID}/remove",
+            data={"csrf_token": csrf},
+            headers={"Origin": ORIGIN},
+        )
+
+        self.assertIn(
+            'href="/accounts">Back to accounts</a>',
+            client.get(f"/runs/{start.run_id}").text,
+        )
+        self.assertIn(
+            'href="/accounts">Back to accounts</a>',
+            client.get(f"/work/{item.work_id}").text,
+        )
 
     def test_run_views_distinguish_outcome_mode_and_preview_order_language(self):
         run_id = self.harness.record_successful_preview()
         client, _ = self.harness.login()
 
-        listing = client.get("/runs")
+        listing = client.get(f"/accounts/{ACCOUNT_ID}/runs")
         detail = client.get(f"/runs/{run_id}")
 
         self.assertIn('data-status="terminal"', listing.text)
@@ -1805,13 +2087,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
-        self.assertEqual(first.status_code, 303)
-        self.assertTrue(first.headers["location"].startswith("/work/submissions/"))
-        pending = client.get(first.headers["location"])
-        self.assertEqual(pending.status_code, 200)
-        self.assertIn(self.harness.account.account_id, pending.text)
-        self.assertIn(second_account.account_id, pending.text)
-        self.assertEqual(pending.text.count("Awaiting result"), 2)
+        self.assertEqual(first.status_code, 200)
+        self.assertIn("Preview requested for 2 accounts.", first.text)
+        self.assertIn(self.harness.account.account_id, first.text)
+        self.assertIn(second_account.account_id, first.text)
+        self.assertEqual(first.text.count("Queued: Preview"), 2)
 
         replay = client.post(
             "/onboarding/preview",
@@ -1819,16 +2099,17 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
-        self.assertEqual(replay.headers["location"], first.headers["location"])
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(len(self.harness.state.list_work_items(limit=200)), 2)
 
         asyncio.run(self.harness.work.dispatch_due())
 
-        completed = client.get(first.headers["location"])
-        self.assertEqual(completed.text.count("PREVIEWED"), 2)
-        self.assertLess(
-            completed.text.index(self.harness.account.account_id),
-            completed.text.index(second_account.account_id),
-        )
+        for account in accounts:
+            with self.subTest(account=account.account_id):
+                view = client.get(f"/accounts/{account.account_id}/view")
+                self.assertEqual(view.status_code, 200)
+                self.assertIn("Previewed", view.text)
+                self.assertIn("Finished", view.text)
         self.assertEqual(self.harness.executor.place_calls, 0)
         self.assertEqual(self.harness.executor.cancel_calls, 0)
         self.assertEqual(len(self.harness.state.list_work_items(limit=200)), 2)
@@ -1905,7 +2186,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
-        self.assertEqual(first.status_code, 303)
+        self.assertEqual(first.status_code, 200)
+        self.assertIn("Setup complete.", first.text)
         asyncio.run(self.harness.work.dispatch_due())
         replay_token = "initial-actions-second-token"
         self.assertNotEqual(replay_token, token)
@@ -1918,8 +2200,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
-        self.assertEqual(replay.status_code, 303)
-        self.assertEqual(replay.headers["location"], first.headers["location"])
+        self.assertEqual(replay.status_code, 200)
+        self.assertIn("Setup complete.", replay.text)
         initial = [
             item
             for item in self.harness.state.list_work_items(limit=200)
@@ -1944,19 +2226,18 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
-        self.assertEqual(first.status_code, 303)
+        self.assertEqual(first.status_code, 200)
         asyncio.run(self.harness.work.dispatch_due())
         self.harness.state.prune_terminal(
-            datetime.now(timezone.utc) + timedelta(days=31)
+            datetime.now(timezone.utc) + timedelta(days=366)
         )
         self.assertEqual(self.harness.state.list_work_items(limit=200), [])
 
-        archived = client.get(first.headers["location"])
+        archived = client.get(f"/accounts/{ACCOUNT_ID}/view")
 
         self.assertEqual(archived.status_code, 200)
-        self.assertIn("Current action and run history has expired", archived.text)
-        self.assertIn(ACCOUNT_ID, archived.text)
-        self.assertIn("History expired", archived.text)
+        self.assertIn("No activity yet", archived.text)
+        self.assertIn("No Runs yet", archived.text)
 
         replay = client.post(
             "/onboarding/finish",
@@ -1967,8 +2248,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
-        self.assertEqual(replay.status_code, 303)
-        self.assertEqual(replay.headers["location"], first.headers["location"])
+        self.assertEqual(replay.status_code, 200)
+        self.assertIn("Setup complete.", replay.text)
         self.assertEqual(self.harness.state.list_work_items(limit=200), [])
 
     def test_real_account_configuration_change_requires_new_preview_and_initialization(self):
@@ -1983,6 +2264,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             headers={"Origin": ORIGIN},
             follow_redirects=False,
         )
+        self.assertEqual(first.status_code, 200)
         asyncio.run(self.harness.work.dispatch_due())
         changed_at = self.harness.clock.now() + timedelta(minutes=1)
         changed = self.harness.account.model_copy(
@@ -2015,8 +2297,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             follow_redirects=False,
         )
 
-        self.assertEqual(second.status_code, 303)
-        self.assertNotEqual(second.headers["location"], first.headers["location"])
+        self.assertEqual(second.status_code, 200)
+        self.assertIn("Setup complete.", second.text)
         initial = [
             item
             for item in self.harness.state.list_work_items(limit=200)
@@ -2044,15 +2326,15 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
                 follow_redirects=False,
             )
 
-            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Scheduled: Rebalance", response.text)
+            self.assertIn('<strong class="alert__title">Setup complete</strong>', response.text)
             items = closed.state.list_work_items(limit=200)
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0].source, WorkSource.SCHEDULED)
             self.assertEqual(items[0].execute_at, next_run)
             self.assertTrue(items[0].execute_at.endswith("Z"))
-            receipt = client.get(response.headers["location"])
-            self.assertIn(expected_time, receipt.text)
-            self.assertIn("next market open", receipt.text)
+            self.assertIn(expected_time, response.text)
         finally:
             closed.close()
 
@@ -2125,11 +2407,13 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         finally:
             fresh.close()
 
-    def test_unknown_submission_is_404_without_state_leak(self):
+    def test_unknown_account_history_page_is_404_without_state_leak(self):
         client, _csrf = self.harness.login()
-        response = client.get("/work/submissions/unknown-submission")
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.text, "Not found.")
+        for suffix in ("view", "activity", "runs"):
+            with self.subTest(suffix=suffix):
+                response = client.get(f"/accounts/U999999/{suffix}")
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.text, "Not found.")
 
     def test_unknown_account_action_post_is_404_without_state_change(self):
         client, csrf = self.harness.login()
@@ -2158,7 +2442,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         confirmation = client.get(f"/accounts/{ACCOUNT_ID}/remove")
         self.assertEqual(confirmation.status_code, 200)
         self.assertIn("CAUTION", confirmation.text)
-        self.assertIn("Removing this account cancels future actions.", confirmation.text)
+        self.assertIn(
+            "Removing this account cancels future actions and hides its activity "
+            "and Run history from the dashboard.",
+            confirmation.text,
+        )
         self.assertIn(
             "It does not change positions in your brokerage account.",
             confirmation.text,
@@ -2441,7 +2729,8 @@ class DashboardDeploymentSecurityTests(unittest.TestCase):
                 headers={"Origin": ORIGIN},
                 follow_redirects=False,
             )
-            self.assertEqual(accepted.status_code, 303)
+            self.assertEqual(accepted.status_code, 200)
+            self.assertIn("Setup complete.", accepted.text)
 
             paper.record_successful_preview()
             paper_client, paper_csrf = paper.login()
@@ -2454,25 +2743,35 @@ class DashboardDeploymentSecurityTests(unittest.TestCase):
                 headers={"Origin": ORIGIN},
                 follow_redirects=False,
             )
-            self.assertEqual(paper_result.status_code, 303)
+            self.assertEqual(paper_result.status_code, 200)
+            self.assertIn("Setup complete.", paper_result.text)
         finally:
             live.close()
             paper.close()
 
-    def test_run_history_lists_all_runs_and_ignores_obsolete_filter_queries(self):
+    def test_account_run_history_pages_and_ignores_obsolete_filter_queries(self):
         harness = DashboardHarness()
         try:
             for index in range(55):
                 harness.record_successful_preview(run_id=f"history-{index:03d}")
             client, _csrf = harness.login()
 
-            response = client.get("/runs?since=not-a-date&page=not-a-number")
+            response = client.get(
+                f"/accounts/{ACCOUNT_ID}/runs?since=not-a-date&page=not-a-number"
+            )
 
             self.assertEqual(response.status_code, 200)
-            for index in range(55):
-                self.assertIn(f"history-{index:03d}", response.text)
+            self.assertEqual(response.text.count('href="/runs/history-'), 50)
+            self.assertIn('href="/runs/history-054"', response.text)
+            self.assertIn(">Next<", response.text)
+            self.assertNotIn(">Previous<", response.text)
             self.assertNotIn("Filter Runs", response.text)
-            self.assertNotIn("Page 2", response.text)
+
+            second = client.get(f"/accounts/{ACCOUNT_ID}/runs?page=2")
+            self.assertEqual(second.text.count('href="/runs/history-'), 5)
+            self.assertIn('href="/runs/history-000"', second.text)
+            self.assertIn(">Previous<", second.text)
+            self.assertNotIn(">Next<", second.text)
         finally:
             harness.close()
 

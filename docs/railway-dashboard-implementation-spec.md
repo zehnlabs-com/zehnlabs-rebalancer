@@ -220,7 +220,7 @@ Replace the current source literal with a `RunSource` enum containing `signal`, 
 - `created_items_json TEXT NOT NULL`
 - primary key on `(trading_mode, configuration_fingerprint)`
 
-An initialization row is a durable idempotency receipt for the exact enabled Account configuration used by an onboarding finish submission. The fingerprint is a SHA-256 digest of a canonical versioned representation containing the trading mode and every enabled current-mode Account, sorted by Account ID, including Account ID, broker, Strategy, Replacement Set, `created_at`, and `updated_at`. Disabled Accounts and credentials are excluded. `created_items_json` losslessly stores the originally created typed Work Items so the aggregate submission receipt remains available after normal Work history pruning. Initialization rows are not operational history and are never removed by 30-day pruning.
+An initialization row is a durable idempotency receipt for the exact enabled Account configuration used by an onboarding finish submission. The fingerprint is a SHA-256 digest of a canonical versioned representation containing the trading mode and every enabled current-mode Account, sorted by Account ID, including Account ID, broker, Strategy, Replacement Set, `created_at`, and `updated_at`. Disabled Accounts and credentials are excluded. `created_items_json` losslessly stores the originally created typed Work Items so the aggregate submission receipt remains available after normal Work history pruning. Initialization rows are not operational history and are never removed by 365-day pruning.
 
 #### `notification_settings`
 
@@ -237,7 +237,7 @@ The SQLite state module must expose typed operations for:
 - atomically replacing the complete Account set for one trading mode while leaving the other mode unchanged;
 - creating, reading, listing, cancelling, transitioning, and pruning terminal Work Items;
 - returning the earliest pending execution time and all due pending items;
-- starting Runs before worker submission, finishing Runs from typed results, marking unfinished Runs interrupted, querying Runs, and pruning terminal Runs older than 30 days;
+- starting Runs before worker submission, finishing Runs from typed results, marking unfinished Runs interrupted, querying Runs, and pruning terminal Runs older than 365 days;
 - creating, rotating, reading, expiring, deleting, and pruning dashboard sessions;
 - recording, checking, clearing, and pruning login-failure throttles;
 - reading and atomically saving notification settings.
@@ -306,7 +306,7 @@ The scheduler remains the single owner of pending-work dispatch:
 
 - A Preview has `execute_at` equal to the current time and may run outside market hours.
 - Rebalance Now and initial rebalance use the current time and source `dashboard` or `initial` when the market is open.
-- When the market is closed, Rebalance Now and initial rebalance use source `scheduled` and the next configured market-open execution time. The confirmation page and resulting receipt must say that the action will be scheduled rather than executed immediately.
+- When the market is closed, Rebalance Now and initial rebalance use source `scheduled` and the next configured market-open execution time. The confirmation page must say that the action will be scheduled rather than executed immediately.
 - Schedule for Next Market Open always uses source `scheduled` and that next execution time.
 - Existing retry decisions create a `retry` Work Item for the next market open instead of editing `scheduled.json`.
 
@@ -342,7 +342,7 @@ exposing the destination or affecting the Run result.
 
 ### 8.3 Retention
 
-Prune terminal Run history and completed/cancelled Work Items older than 30 days after recording a Run and once during startup. Never prune pending, running, or interrupted Work Items or interrupted Runs automatically. The dashboard lists all retained Runs in descending request-time order, with Account ID ascending when request times match.
+Prune terminal Run history and completed/cancelled Work Items older than 365 days after recording a Run and once during startup. Never prune pending, running, or interrupted Work Items or interrupted Runs automatically. Account history lists each Account's retained Runs in descending request-time order.
 
 ## 9. Dashboard behavior
 
@@ -366,9 +366,9 @@ Implement these HTML routes:
 | `POST` | `/notifications` | Validate and save notification settings. |
 | `GET` | `/onboarding` | Redirect authenticated users to `/accounts`; retained only for old bookmarks. |
 | `POST` | `/onboarding/save` | Compatibility alias for Account saving; not linked by the dashboard. |
-| `POST` | `/onboarding/preview` | Compatibility endpoint for existing bulk Preview receipts; not linked by the dashboard. |
-| `POST` | `/onboarding/finish` | Compatibility endpoint for existing initialization receipts; not linked by the dashboard. |
-| `GET` | `/accounts` | Show saved current-mode Accounts read-only, with explicit Add and Edit actions. |
+| `POST` | `/onboarding/preview` | Compatibility endpoint for bulk Preview submission; creates the Work Items and returns the Accounts page. |
+| `POST` | `/onboarding/finish` | Compatibility endpoint for initialization; creates the initial Work Items and returns the Accounts page. |
+| `GET` | `/accounts` | Show saved current-mode Accounts read-only, with explicit Details, Edit, and Add actions, plus each Account's latest Run and queued action. |
 | `GET` | `/accounts/add` | Show unsaved Accounts and Strategy choices from the successful login discovery result; perform no external I/O. |
 | `GET` | `/accounts/add-action` | Authenticated server-rendered Add-action fragment used while login discovery is running. |
 | `POST` | `/accounts/save` | Validate and atomically save all current-mode Account rows. |
@@ -381,10 +381,11 @@ Implement these HTML routes:
 | `POST` | `/accounts/{account_id}/rebalance` | Create one Rebalance Work Item. |
 | `GET` | `/accounts/{account_id}/schedule` | Show next-market-open scheduling confirmation. |
 | `POST` | `/accounts/{account_id}/schedule` | Create one scheduled Rebalance Work Item. |
-| `GET` | `/work` | List pending and recent Account actions under the user-facing Activity label. |
+| `GET` | `/accounts/{account_id}/view` | Account details, current actions, and the ten newest activity records and Runs from the last seven days, with `View more` links when more records are retained. |
+| `GET` | `/accounts/{account_id}/activity` | Account activity history, newest first, 50 records per page, with queued and running actions repeated above the page. |
+| `GET` | `/accounts/{account_id}/runs` | Account Run history, newest first, 50 records per page. |
 | `GET` | `/work/{work_id}` | Show action status, timing, safe error, and linked Run. |
 | `POST` | `/work/{work_id}/cancel` | Cancel a pending action. |
-| `GET` | `/runs` | Complete retained Run history, newest first. |
 | `GET` | `/runs/{run_id}` | Run results with verdict, next action, timing, Account and Activity navigation, per-symbol sell and buy activity, notes, retained evidence, and safe errors. |
 
 All routes except `/healthz`, `/login` GET, and `/login` POST require an authenticated session. Unknown Accounts, Work Items, and Runs return `404` without disclosing other identifiers. `GET` requests may create or refresh only the minimum web-session state needed for authentication and CSRF. They must not change Accounts, Work Items, Runs, schedules, notification settings, or broker state.
@@ -416,7 +417,7 @@ Account saves affect future signals and Work Items. Disabling, deleting, or chan
 
 New Accounts, changed Strategies, and re-enabled Accounts require fresh allocation-access validation. Disabling or removing an Account and changing only its Replacement Set must remain available during a Zehnlabs outage; unchanged Strategies are not revalidated for those safety-oriented mutations.
 
-Overview labels the queued action count `Activity` and uses the `Ready` badge colors for `Configured` notifications. Activity lists every pending or running Account action ahead of a bounded 200-item recent terminal history. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome.
+Overview labels the queued action count `Activity` and uses the `Ready` badge colors for `Configured` notifications. The count is informational and is not a link; history belongs to the Account. Primary navigation offers Overview and Accounts only, and each saved Account card carries a `Details` action, its latest Run outcome and time, and any queued action with its scheduled time. The Account view lists queued and running actions ahead of the ten newest activity records and Runs from the last seven days, with `View more` links to 50-per-page Account history reached at `/accounts/{account_id}/activity` and `/accounts/{account_id}/runs`. When an Account has retained records older than that window, the empty preview states say so instead of claiming no history exists. User-facing status distinguishes queued actions from those scheduled for a later market open, and terminal action state remains visually neutral because success or failure belongs to the linked Run outcome. Removing an Account makes its retained history unreachable by design; the confirmation states this.
 
 The Notifications card on Overview shows **Disabled** or **Configured**.
 Its **Settings** link opens the dedicated Notifications page. **Configured**
@@ -435,7 +436,7 @@ Validate locally, reject an invalid configuration without persisting it, and
 require a valid destination when enabling notifications. Saving makes no
 external call. The next notification uses the saved settings.
 
-Run results show the recorded trading mode, Preview/live type, verdict, timing, and any required next action. The Account number links to its card when the Account is configured in the current trading mode. Keep the linked card heading visible below the sticky header. For a removed Account or a Run from another trading mode, display the Account number as text. An available Activity reference links to its Activity details. The `Refresh` link appears beneath the `Run in progress` alert while the Run is active. In Preview and live Runs, `Sells` and `Buys` use the subtitles `Sell order activity` and `Buy order activity` and show planned orders with any retained broker activity under the corresponding symbol. The Preview result explains the simulation. Notes appear as a bulleted list. While a live Run is active, Notes explain that final broker evidence is still unavailable. Expand `Details` to see the supporting Run evidence. A pure `StoredRun -> RunDetailView` interface supplies the trading interpretations. Missing evidence is labeled unknown or unavailable.
+Run results show the recorded trading mode, Preview/live type, verdict, timing, and any required next action. The Account number links to its card when the Account is configured in the current trading mode. Keep the linked card heading visible below the sticky header. For a removed Account or a Run from another trading mode, display the Account number as text. The back link returns to the Account view page, or to Accounts when the Account no longer exists. An available Activity reference links to its Activity details. The `Refresh` link appears beneath the `Run in progress` alert while the Run is active. In Preview and live Runs, `Sells` and `Buys` use the subtitles `Sell order activity` and `Buy order activity` and show planned orders with any retained broker activity under the corresponding symbol. The Preview result explains the simulation. Notes appear as a bulleted list. While a live Run is active, Notes explain that final broker evidence is still unavailable. Expand `Details` to see the supporting Run evidence. A pure `StoredRun -> RunDetailView` interface supplies the trading interpretations. Missing evidence is labeled unknown or unavailable.
 
 A live-trading confirmation must name the Account, Strategy, Replacement Set, action, and execution time and require an unchecked acknowledgement that the action may place orders. It must not ask the user to log in a second time. Paper confirmations must still identify the action and timing but do not require the live acknowledgement.
 
@@ -477,7 +478,7 @@ A live-trading confirmation must name the Account, Strategy, Replacement Set, ac
 - The server must verify every Account ID, Strategy, Replacement Set, mode, enabled state, Work Item, and action from server-side state; hidden form values are not trusted.
 - Preview must never place or cancel an order. Preserve the existing preview execution path and test its broker call boundary.
 - A disabled or wrong-mode Account cannot be previewed, rebalanced, or scheduled.
-- Every receipt must distinguish Preview, immediate rebalance, and scheduled rebalance.
+- Every confirmation must distinguish Preview, immediate rebalance, and scheduled rebalance.
 - Logout, Account disablement, or cancellation of pending work must not claim to cancel broker orders already sent.
 
 ## 11. Removal and compatibility work
@@ -587,12 +588,12 @@ All existing calculation, connector, execution, notification, and safety tests m
 - Account deletion, disablement, or Strategy/Replacement-Set change cancels pending work in the Account-save transaction but retains Runs.
 - Work Item transitions reject illegal transitions and permit cancellation only from `pending`.
 - Duplicate request tokens return the original Work Item and never create a second execution.
-- A different request token for an Account with the same pending/running action returns `409` and the existing receipt; the database invariant permits at most one outstanding item per Account/action.
+- A different request token for an Account with the same pending/running action returns `409` with a link to the existing pending action; the database invariant permits at most one outstanding item per Account/action.
 - Startup changes `running` to `interrupted` and does not dispatch it.
 - Run serialization round-trips every typed `AccountRunResult` and `RunRecord` field losslessly.
 - Run rows exist in `running` state before a worker is submitted; a state-write failure prevents submission.
 - Startup changes unfinished Run rows to `interrupted` and never replays them.
-- Terminal Runs and completed/cancelled Work Items older than 30 days are pruned while newer records and every pending, running, or interrupted record remain.
+- Terminal Runs and completed/cancelled Work Items older than 365 days are pruned while newer records and every pending, running, or interrupted record remain.
 
 ### 13.3 Discovery and Account-management tests
 
@@ -649,7 +650,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 - `/onboarding` redirects to `/accounts`, and no dashboard page or status copy presents a separate onboarding flow.
 - Overview `Add accounts` only navigates to Accounts. Accounts Add is disabled before/while discovery, automatically reflects completion, and enables only for a usable login result with unsaved Accounts. The Add view renders only those new Accounts as editable from the cached result, makes no external call, uses constrained Strategy dropdowns with long display names, and shows no Preview, Rebalance Now, or Schedule action until save succeeds.
 - Saved Accounts render read-only until Edit is selected; Edit opens without external discovery, hides trading actions, and preserves validation errors next to the correct fields.
-- Activity keeps every pending/running action visible ahead of bounded recent history, and Run outcomes use accurate success, warning, and failure semantics.
+- Each Account view keeps every queued or running action visible ahead of its seven-day history, each paged history lists retained records newest first, and Run outcomes use accurate success, warning, and failure semantics.
 - Saving a valid first Account makes the installation ready without automatically creating a Preview, rebalance, or other pending action.
 - A live submission without the acknowledgement is rejected without work or broker calls.
 - Repeated form submission creates one Work Item and one executor call.

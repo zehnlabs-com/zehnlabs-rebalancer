@@ -94,6 +94,9 @@ class ManagementFakeApplication(FakeApplication):
     def list_accounts(self):
         return list(self.saved)
 
+    def account_card_summaries(self):
+        return {}
+
     def account_add_availability(self):
         if self.discovery_result is None:
             return AccountAddAvailability(

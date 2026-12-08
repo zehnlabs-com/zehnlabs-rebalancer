@@ -7,7 +7,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from fastapi import APIRouter, Form, Request, UploadFile
+from fastapi import APIRouter, Form, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
@@ -53,6 +53,14 @@ def account_sort_key(account_id: str) -> tuple[tuple[int, int | str], ...]:
         (0, int(part)) if part.isdigit() else (1, part)
         for part in re.split(r"(\d+)", account_id)
     )
+
+
+def _page_number(value: str) -> int:
+    """Tolerate hand-edited history URLs; anything unusable means page one."""
+    try:
+        return max(int(value), 1)
+    except ValueError:
+        return 1
 
 
 def _parse_notification_form(form: FormData) -> NotificationSettingsChange:
@@ -223,6 +231,7 @@ def build_router(
         discovery=None,
         error: Optional[str] = None,
         message: Optional[str] = None,
+        message_title: str = "Accounts updated",
         rows_override: Optional[tuple[AccountFormRow, ...]] = None,
         editable_account_ids: Optional[frozenset[str]] = None,
         field_errors: Optional[dict[str, dict[str, str]]] = None,
@@ -267,6 +276,7 @@ def build_router(
         return {
             "rows": rows,
             "stored_account_ids": frozenset(stored),
+            "summaries": application.account_card_summaries(),
             "editable_account_ids": editable,
             "adding_accounts": any(account_id not in stored for account_id in editable),
             "editing_saved_accounts": any(account_id in stored for account_id in editable),
@@ -280,6 +290,7 @@ def build_router(
             ),
             "error": error,
             "message": message,
+            "message_title": message_title,
             "field_errors": field_errors or {},
             "error_summary": error_summary,
             "save_action": "/accounts/save",
@@ -500,8 +511,17 @@ def build_router(
                 session,
                 status_code=409,
             )
-        return RedirectResponse(
-            f"/work/submissions/{receipt.submission_id}", status_code=303
+        return page(
+            request,
+            "accounts.html",
+            account_context(
+                message=(
+                    f"Preview requested for {len(receipt.items)} account"
+                    f"{'' if len(receipt.items) == 1 else 's'}."
+                ),
+                message_title="Preview requested",
+            ),
+            session,
         )
 
     @router.post("/onboarding/finish")
@@ -545,9 +565,18 @@ def build_router(
                 session,
                 status_code=409,
             )
-        return RedirectResponse(
-            f"/work/submissions/{initialization.receipt.submission_id}",
-            status_code=303,
+        return page(
+            request,
+            "accounts.html",
+            account_context(
+                message=(
+                    "Setup complete. Initial rebalance requested for "
+                    f"{len(initialization.receipt.items)} account"
+                    f"{'' if len(initialization.receipt.items) == 1 else 's'}."
+                ),
+                message_title="Setup complete",
+            ),
+            session,
         )
 
     @router.get("/accounts", response_class=HTMLResponse)
@@ -605,6 +634,68 @@ def build_router(
             request,
             "accounts.html",
             account_context(editable_account_ids=frozenset({account_id})),
+            session,
+        )
+
+    @router.get("/accounts/{account_id}/view", response_class=HTMLResponse)
+    async def account_view(request: Request, account_id: str) -> Response:
+        session = authenticated(request)
+        if session is None:
+            return login_redirect()
+        account = application.account(account_id)
+        if account is None:
+            return HTMLResponse("Not found.", status_code=404)
+        return page(
+            request,
+            "account_view.html",
+            {
+                "account": account,
+                "history": application.account_history_preview(account_id),
+            },
+            session,
+        )
+
+    @router.get("/accounts/{account_id}/activity", response_class=HTMLResponse)
+    async def account_activity(
+        request: Request, account_id: str, page_number: str = Query("1", alias="page")
+    ) -> Response:
+        session = authenticated(request)
+        if session is None:
+            return login_redirect()
+        account = application.account(account_id)
+        if account is None:
+            return HTMLResponse("Not found.", status_code=404)
+        current = _page_number(page_number)
+        return page(
+            request,
+            "account_activity.html",
+            {
+                "account": account,
+                "view": application.account_activity_page(account_id, page=current),
+                "page_number": current,
+            },
+            session,
+        )
+
+    @router.get("/accounts/{account_id}/runs", response_class=HTMLResponse)
+    async def account_runs(
+        request: Request, account_id: str, page_number: str = Query("1", alias="page")
+    ) -> Response:
+        session = authenticated(request)
+        if session is None:
+            return login_redirect()
+        account = application.account(account_id)
+        if account is None:
+            return HTMLResponse("Not found.", status_code=404)
+        current = _page_number(page_number)
+        return page(
+            request,
+            "account_runs.html",
+            {
+                "account": account,
+                "view": application.account_run_page(account_id, page=current),
+                "page_number": current,
+            },
             session,
         )
 
@@ -844,28 +935,6 @@ def build_router(
             request_token, live_acknowledgement
         )
 
-    @router.get("/work", response_class=HTMLResponse)
-    async def work_list(request: Request) -> Response:
-        session = authenticated(request)
-        if session is None:
-            return login_redirect()
-        return page(request, "work.html", {"items": application.list_work()}, session)
-
-    @router.get("/work/submissions/{submission_id}", response_class=HTMLResponse)
-    async def work_submission(request: Request, submission_id: str) -> Response:
-        session = authenticated(request)
-        if session is None:
-            return login_redirect()
-        receipt = application.get_work_submission(submission_id)
-        if receipt is None:
-            return HTMLResponse("Not found.", status_code=404)
-        return page(
-            request,
-            "work_submission.html",
-            {"receipt": receipt},
-            session,
-        )
-
     @router.get("/work/{work_id}", response_class=HTMLResponse)
     async def work_detail(request: Request, work_id: str) -> Response:
         session = authenticated(request)
@@ -875,7 +944,20 @@ def build_router(
         if item is None:
             return HTMLResponse("Not found.", status_code=404)
         linked = application.get_run(item.run_id) if item.run_id else None
-        return page(request, "work_detail.html", {"item": item, "run": linked}, session)
+        account = application.account(item.account_id)
+        return page(
+            request,
+            "work_detail.html",
+            {
+                "item": item,
+                "run": linked,
+                "back_href": (
+                    f"/accounts/{item.account_id}/view" if account is not None else "/accounts"
+                ),
+                "back_label": "Back to account" if account is not None else "Back to accounts",
+            },
+            session,
+        )
 
     @router.post("/work/{work_id}/cancel")
     async def cancel_work(
@@ -889,18 +971,6 @@ def build_router(
             return HTMLResponse("Not found or no longer pending.", status_code=404)
         return RedirectResponse(f"/work/{work_id}", status_code=303)
 
-    @router.get("/runs", response_class=HTMLResponse)
-    async def run_list(request: Request) -> Response:
-        session = authenticated(request)
-        if session is None:
-            return login_redirect()
-        return page(
-            request,
-            "runs.html",
-            {"runs": application.list_runs(limit=None)},
-            session,
-        )
-
     @router.get("/runs/{run_id}", response_class=HTMLResponse)
     async def run_detail(request: Request, run_id: str) -> Response:
         session = authenticated(request)
@@ -909,10 +979,8 @@ def build_router(
         run = application.get_run(run_id)
         if run is None:
             return HTMLResponse("Not found.", status_code=404)
-        account_card_available = any(
-            account.account_id == run.account_id and account.type == run.trading_mode
-            for account in application.list_accounts()
-        )
+        account = application.account(run.account_id)
+        account_card_available = account is not None and account.type == run.trading_mode
         return page(
             request,
             "run_detail.html",
@@ -920,6 +988,10 @@ def build_router(
                 "view": build_run_detail_view(run),
                 "work_id": application.get_run_work_id(run),
                 "account_card_available": account_card_available,
+                "back_href": (
+                    f"/accounts/{run.account_id}/view" if account is not None else "/accounts"
+                ),
+                "back_label": "Back to account" if account is not None else "Back to accounts",
             },
             session,
         )

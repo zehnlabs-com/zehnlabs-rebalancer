@@ -3,7 +3,7 @@
 {% block title %}Action details · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
 {% call ui.page_header('Account activity', 'Activity details', 'Review activity details.') %}
-  <a class="button button--secondary" href="/work">Back to Activity</a>
+  <a class="button button--secondary" href="{{ back_href }}">{{ back_label }}</a>
 {% endcall %}
 
 <section class="panel" aria-labelledby="work-summary-title" data-action="{{ item.action }}">

@@ -28,8 +28,6 @@
     <nav class="primary-nav" aria-label="Primary navigation">
       <a href="/"{% if current_path == '/' %} aria-current="page"{% endif %}>Overview</a>
       <a href="/accounts"{% if current_path.startswith('/accounts') %} aria-current="page"{% endif %}>Accounts</a>
-      <a href="/work"{% if current_path.startswith('/work') %} aria-current="page"{% endif %}>Activity</a>
-      <a href="/runs"{% if current_path.startswith('/runs') %} aria-current="page"{% endif %}>Runs</a>
     </nav>
     <div class="app-header__actions">
       {{ ui.mode_badge(mode) }}

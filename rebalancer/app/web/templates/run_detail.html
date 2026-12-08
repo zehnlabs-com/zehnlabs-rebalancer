@@ -33,7 +33,7 @@
 {% block title %}Run {{ view.run_id }} · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
 {% call ui.page_header('', 'Run results', '') %}
-  <a class="button button--secondary" href="/runs">Back to Runs</a>
+  <a class="button button--secondary" href="{{ back_href }}">{{ back_label }}</a>
 {% endcall %}
 
 {% call ui.alert(view.verdict_tone, view.verdict) %}<p>{{ view.summary }}</p>{% endcall %}

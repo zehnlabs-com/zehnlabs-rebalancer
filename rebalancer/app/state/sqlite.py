@@ -33,7 +33,7 @@ from .models import (
     utc_now_text,
 )
 
-RETENTION_DAYS = 30
+RETENTION_DAYS = 365
 MAX_RUN_QUERY_LIMIT = 200
 
 
@@ -755,8 +755,13 @@ class SQLiteState:
         statuses: Optional[Sequence[WorkStatus]] = None,
         account_id: Optional[str] = None,
         limit: Optional[int] = 200,
+        offset: int = 0,
         newest_first: bool = False,
     ) -> list[WorkItem]:
+        if offset < 0:
+            raise ValueError("offset must be non-negative")
+        if limit is None and offset:
+            raise ValueError("offset requires a limit")
         clauses: list[str] = []
         values: list[object] = []
         if statuses:
@@ -776,14 +781,40 @@ class SQLiteState:
         )
         limit_clause = ""
         if limit is not None:
-            values.append(limit)
-            limit_clause = " LIMIT ?"
+            limit_clause = " LIMIT ? OFFSET ?"
+            values.extend((limit, offset))
         with self._connection() as connection:
             rows = connection.execute(
                 f"SELECT * FROM work_items{where} ORDER BY {order}{limit_clause}",
                 tuple(values),
             ).fetchall()
             return [self._work(row) for row in rows]
+
+    def has_work_items_before(
+        self,
+        account_id: str,
+        *,
+        statuses: Sequence[WorkStatus],
+        finished_before: str,
+    ) -> bool:
+        placeholders = ",".join("?" for _ in statuses)
+        with self._connection() as connection:
+            row = connection.execute(
+                f"""SELECT 1 FROM work_items
+                    WHERE account_id = ? AND status IN ({placeholders})
+                      AND COALESCE(finished_at, created_at) < ?
+                    LIMIT 1""",
+                (account_id, *(status.value for status in statuses), finished_before),
+            ).fetchone()
+            return row is not None
+
+    def has_runs_before(self, account_id: str, *, requested_before: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM runs WHERE account_id = ? AND requested_at < ? LIMIT 1",
+                (account_id, requested_before),
+            ).fetchone()
+            return row is not None
 
     def earliest_pending_execution_time(self) -> Optional[str]:
         with self._connection() as connection:

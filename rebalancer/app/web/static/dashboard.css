@@ -775,6 +775,8 @@ fieldset.account-card {
 
 .account-summary dd { margin: 0; color: var(--ink-soft); font-weight: 650; }
 
+.account-card__status { margin: 0.9rem 0 0; line-height: 1.5; }
+
 .account-card__actions {
   display: flex;
   flex-wrap: wrap;

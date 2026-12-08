@@ -14,7 +14,7 @@
     {% if error_summary %}<ul>{% for item in error_summary %}<li>{{ item }}</li>{% endfor %}</ul>{% endif %}
   {% endcall %}
 {% endif %}
-{% if message %}{% call ui.alert('success', 'Accounts updated') %}<p>{{ message }}</p>{% endcall %}{% endif %}
+{% if message %}{% call ui.alert('success', message_title) %}<p>{{ message }}</p>{% endcall %}{% endif %}
 
 <form method="post" action="{{ save_action }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -33,6 +33,7 @@
         </div>
         <div class="cluster">
           {% if stored and not editing %}
+            <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/view">Details</a>
             <a class="button button--text button--small" href="/accounts/{{ row.account_id }}/edit">Edit</a>
             <a class="button button--text button--danger-text button--small" href="/accounts/{{ row.account_id }}/remove">Remove account</a>
           {% endif %}
@@ -75,6 +76,16 @@
             <div><dt>Replacement Set</dt><dd>{{ row.replacement_set or "None" }}</dd></div>
             <div><dt>Status</dt><dd>{{ "Enabled" if row.enabled else "Disabled" }}</dd></div>
           </dl>
+        {% endif %}
+
+        {% if stored and not editing %}
+        {% set summary = summaries.get(row.account_id) %}
+        {% if summary and (summary.last_run or summary.queued) %}
+        <p class="muted small account-card__status">
+          {% if summary.last_run %}Last run: {{ ui.status_label(summary.last_run.outcome or summary.last_run.status) }} · <time datetime="{{ summary.last_run.requested_at }}">{{ summary.last_run.requested_at|dashboard_time }}</time>{% endif %}
+          {% if summary.queued %}{% if summary.last_run %} · {% endif %}<strong>{{ summary.queued.status|action_status(summary.queued.source) }}: {{ summary.queued.action|replace('_', ' ')|title }} · <time datetime="{{ summary.queued.execute_at }}">{{ summary.queued.execute_at|dashboard_time }}</time></strong>{% endif %}
+        </p>
+        {% endif %}
         {% endif %}
 
         {% if stored and row.enabled and not editing %}

@@ -433,7 +433,7 @@ class SQLiteStateTests(unittest.TestCase):
             "terminal",
             now=datetime(2026, 11, 2, tzinfo=timezone.utc),
         )
-        self.state.prune_terminal(datetime(2026, 12, 3, tzinfo=timezone.utc))
+        self.state.prune_terminal(datetime(2027, 11, 3, tzinfo=timezone.utc))
 
         self.assertIsNone(self.state.get_work_item(item.work_id))
         archived = self.state.get_work_submission(item.submission_id)
@@ -449,6 +449,138 @@ class SQLiteStateTests(unittest.TestCase):
         self.assertFalse(replay.created)
         self.assertEqual(replay.receipt.submission_id, item.submission_id)
         self.assertEqual(len(self.state.list_work_items()), 0)
+
+    def test_terminal_history_is_retained_for_a_year(self):
+        self.state.replace_accounts("paper", [PAPER])
+        item = self.work("year-retention")
+        self.state.create_work_item(item)
+        self.state.cancel_work_item(
+            item.work_id, "done", now=datetime(2026, 11, 2, tzinfo=timezone.utc)
+        )
+        self.state.start_runs(
+            [
+                RunStart(
+                    run_id="year-run",
+                    batch_id="year-batch",
+                    account=PAPER,
+                    trading_mode="paper",
+                    run_mode=RunMode.PREVIEW,
+                    source=RunSource.DASHBOARD,
+                    requested_at="2026-11-26T15:00:00.000000Z",
+                )
+            ]
+        )
+        self.state.finish_run(result("year-run"))
+
+        self.state.prune_terminal(datetime(2027, 10, 1, tzinfo=timezone.utc))
+
+        self.assertIsNotNone(self.state.get_work_item(item.work_id))
+        self.assertIsNotNone(self.state.get_run("year-run"))
+
+        self.state.prune_terminal(datetime(2027, 11, 27, tzinfo=timezone.utc))
+
+        self.assertIsNone(self.state.get_work_item(item.work_id))
+        self.assertIsNone(self.state.get_run("year-run"))
+
+    def test_work_item_paging_and_history_bounds(self):
+        self.state.replace_accounts("paper", [PAPER])
+        for index in range(3):
+            token = f"paged-{index}"
+            self.state.create_work_item(self.work(token))
+            self.state.cancel_work_item(
+                f"work-{token}",
+                "done",
+                now=datetime(2026, 11, 2, tzinfo=timezone.utc),
+            )
+        self.state.start_runs(
+            [
+                RunStart(
+                    run_id="bounds-run",
+                    batch_id="bounds-batch",
+                    account=PAPER,
+                    trading_mode="paper",
+                    run_mode=RunMode.PREVIEW,
+                    source=RunSource.DASHBOARD,
+                    requested_at="2026-11-26T15:00:00.000000Z",
+                )
+            ]
+        )
+
+        first = self.state.list_work_items(
+            account_id=PAPER.account_id,
+            statuses=(WorkStatus.CANCELLED,),
+            limit=2,
+            offset=0,
+            newest_first=True,
+        )
+        second = self.state.list_work_items(
+            account_id=PAPER.account_id,
+            statuses=(WorkStatus.CANCELLED,),
+            limit=2,
+            offset=2,
+            newest_first=True,
+        )
+
+        self.assertEqual(len(first), 2)
+        self.assertEqual(len(second), 1)
+        all_cancelled = self.state.list_work_items(
+            account_id=PAPER.account_id,
+            statuses=(WorkStatus.CANCELLED,),
+            limit=None,
+            newest_first=True,
+        )
+        self.assertEqual(
+            {item.work_id for item in first} | {item.work_id for item in second},
+            {item.work_id for item in all_cancelled},
+        )
+        self.assertTrue(
+            self.state.has_work_items_before(
+                PAPER.account_id,
+                statuses=(WorkStatus.CANCELLED,),
+                finished_before="2026-11-03T00:00:00.000000Z",
+            )
+        )
+        self.assertFalse(
+            self.state.has_work_items_before(
+                PAPER.account_id,
+                statuses=(WorkStatus.CANCELLED,),
+                finished_before="2026-11-01T00:00:00.000000Z",
+            )
+        )
+        self.assertTrue(
+            self.state.has_runs_before(
+                PAPER.account_id, requested_before="2026-11-27T00:00:00.000000Z"
+            )
+        )
+        self.assertFalse(
+            self.state.has_runs_before(
+                PAPER.account_id, requested_before="2026-11-26T00:00:00.000000Z"
+            )
+        )
+        with self.assertRaises(ValueError):
+            self.state.list_work_items(limit=None, offset=1)
+
+    def test_interrupted_records_are_never_pruned(self):
+        self.state.replace_accounts("paper", [PAPER])
+        item = self.work("interrupted-keep")
+        self.state.create_work_item(item)
+        start = RunStart(
+            run_id="interrupted-run",
+            batch_id="interrupted-batch",
+            account=PAPER,
+            trading_mode="paper",
+            run_mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            requested_at="2026-11-26T15:00:00.000000Z",
+        )
+        self.state.start_work_batch(
+            [WorkRunStart(work_id=item.work_id, run=start)], "2026-11-26T15:00:00.000000Z"
+        )
+        self.state.recover_interrupted(datetime(2026, 11, 26, 15, 1, tzinfo=timezone.utc))
+        self.state.prune_terminal(datetime(2030, 1, 1, tzinfo=timezone.utc))
+
+        self.assertEqual(self.state.get_work_item(item.work_id).status, WorkStatus.INTERRUPTED)
+        self.assertIsNotNone(self.state.get_run("interrupted-run"))
 
     def test_configuration_fingerprint_uses_enabled_durable_configuration(self):
         self.state.replace_accounts(

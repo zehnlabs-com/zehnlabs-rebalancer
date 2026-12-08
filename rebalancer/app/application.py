@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Optional, Sequence
 
@@ -35,8 +35,29 @@ from .state.models import (
     WorkSource,
     WorkStatus,
     WorkSubmissionReceipt,
+    utc_now_text,
 )
 from .state.sqlite import SQLiteState
+
+RECENT_HISTORY_DAYS = 7
+HISTORY_PREVIEW_LIMIT = 10
+HISTORY_PAGE_SIZE = 50
+MAX_HISTORY_PAGE = 10_000
+
+_TERMINAL_WORK_STATUSES = (
+    WorkStatus.COMPLETED,
+    WorkStatus.CANCELLED,
+    WorkStatus.INTERRUPTED,
+)
+_ACTIVE_WORK_STATUSES = (WorkStatus.PENDING, WorkStatus.RUNNING)
+
+
+def _history_offset(page: int) -> int:
+    """Bound a history page so a hand-edited URL can never overflow SQLite."""
+
+    if page < 1:
+        raise ValueError("page must be at least 1")
+    return (min(page, MAX_HISTORY_PAGE) - 1) * HISTORY_PAGE_SIZE
 
 
 class NotificationState(StrEnum):
@@ -119,6 +140,42 @@ class WorkConfirmation(BaseModel):
     execute_at: datetime
     scheduled: bool
     live_ack_required: bool
+
+
+class AccountCardSummary(BaseModel):
+    """Latest Run and queued action shown on one Accounts-page card."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    last_run: Optional[StoredRun] = None
+    queued: Optional[WorkItem] = None
+
+
+class AccountHistoryPreview(BaseModel):
+    """One Account's current actions plus its recent history window."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    active: tuple[WorkItem, ...]
+    activity: tuple[WorkItem, ...]
+    runs: tuple[StoredRun, ...]
+    more_activity: bool
+    more_runs: bool
+
+
+class AccountActivityPage(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    active: tuple[WorkItem, ...]
+    items: tuple[WorkItem, ...]
+    has_more: bool
+
+
+class AccountRunPage(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    runs: tuple[StoredRun, ...]
+    has_more: bool
 
 
 class RebalancerApplication:
@@ -415,29 +472,109 @@ class RebalancerApplication:
         self._require_mutations()
         return self.work.cancel(work_id)
 
-    def list_work(self) -> list[WorkItem]:
-        active = self.state.list_work_items(
-            statuses=(WorkStatus.PENDING, WorkStatus.RUNNING),
-            limit=None,
-        )
-        recent = self.state.list_work_items(
-            statuses=(
-                WorkStatus.COMPLETED,
-                WorkStatus.CANCELLED,
-                WorkStatus.INTERRUPTED,
+    def account(self, account_id: str) -> Optional[AccountConfig]:
+        return next(
+            (
+                account
+                for account in self.list_accounts()
+                if account.account_id == account_id
             ),
-            limit=200,
+            None,
+        )
+
+    def account_card_summaries(self) -> dict[str, AccountCardSummary]:
+        summaries: dict[str, AccountCardSummary] = {}
+        for account in self.list_accounts():
+            last_run = self.state.list_runs(account_id=account.account_id, limit=1)
+            queued = self.state.list_work_items(
+                account_id=account.account_id,
+                statuses=(WorkStatus.PENDING,),
+                limit=1,
+            )
+            summaries[account.account_id] = AccountCardSummary(
+                last_run=last_run[0] if last_run else None,
+                queued=queued[0] if queued else None,
+            )
+        return summaries
+
+    def account_history_preview(self, account_id: str) -> AccountHistoryPreview:
+        """Recent actions and Runs for one Account, with older-history flags."""
+
+        cutoff = utc_now_text(
+            datetime.now(timezone.utc) - timedelta(days=RECENT_HISTORY_DAYS)
+        )
+        recent_work = [
+            item
+            for item in self.state.list_work_items(
+                account_id=account_id,
+                statuses=_TERMINAL_WORK_STATUSES,
+                limit=HISTORY_PREVIEW_LIMIT + 1,
+                newest_first=True,
+            )
+            if (item.finished_at or item.created_at) >= cutoff
+        ]
+        runs = self.state.list_runs(
+            account_id=account_id,
+            since=cutoff,
+            limit=HISTORY_PREVIEW_LIMIT + 1,
+        )
+        return AccountHistoryPreview(
+            active=tuple(
+                self.state.list_work_items(
+                    account_id=account_id,
+                    statuses=_ACTIVE_WORK_STATUSES,
+                    limit=None,
+                )
+            ),
+            activity=tuple(recent_work[:HISTORY_PREVIEW_LIMIT]),
+            runs=tuple(runs[:HISTORY_PREVIEW_LIMIT]),
+            more_activity=(
+                len(recent_work) > HISTORY_PREVIEW_LIMIT
+                or self.state.has_work_items_before(
+                    account_id,
+                    statuses=_TERMINAL_WORK_STATUSES,
+                    finished_before=cutoff,
+                )
+            ),
+            more_runs=(
+                len(runs) > HISTORY_PREVIEW_LIMIT
+                or self.state.has_runs_before(account_id, requested_before=cutoff)
+            ),
+        )
+
+    def account_activity_page(self, account_id: str, *, page: int) -> AccountActivityPage:
+        history = self.state.list_work_items(
+            account_id=account_id,
+            statuses=_TERMINAL_WORK_STATUSES,
+            limit=HISTORY_PAGE_SIZE + 1,
+            offset=_history_offset(page),
             newest_first=True,
         )
-        return [*active, *recent]
+        return AccountActivityPage(
+            active=tuple(
+                self.state.list_work_items(
+                    account_id=account_id,
+                    statuses=_ACTIVE_WORK_STATUSES,
+                    limit=None,
+                )
+            ),
+            items=tuple(history[:HISTORY_PAGE_SIZE]),
+            has_more=len(history) > HISTORY_PAGE_SIZE,
+        )
+
+    def account_run_page(self, account_id: str, *, page: int) -> AccountRunPage:
+        runs = self.state.list_runs(
+            account_id=account_id,
+            limit=HISTORY_PAGE_SIZE + 1,
+            offset=_history_offset(page),
+        )
+        return AccountRunPage(
+            runs=tuple(runs[:HISTORY_PAGE_SIZE]),
+            has_more=len(runs) > HISTORY_PAGE_SIZE,
+        )
 
     def get_work(self, work_id: str) -> Optional[WorkItem]:
         return self.state.get_work_item(work_id)
-
-    def get_work_submission(
-        self, submission_id: str
-    ) -> Optional[WorkSubmissionReceipt]:
-        return self.state.get_work_submission(submission_id)
 
     def list_runs(
         self,

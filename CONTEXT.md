@@ -26,7 +26,7 @@ The Rebalancer turns a Strategy's target weights for one Account into whole-shar
 
 **Dashboard action**: The user-facing name for a Work Item. The dashboard uses “Activity,” “action,” and “pending action”; “Work Item” and “submission” remain internal terms only.
 
-**Run record**: The typed investigation detail stored losslessly with the Run in SQLite for 30 days.
+**Run record**: The typed investigation detail stored losslessly with the Run in SQLite for 365 days.
 
 **Execution stage**: The durable name of the operation a Run was attempting when it finished. Historical and interrupted Runs may have an unknown stage.
 

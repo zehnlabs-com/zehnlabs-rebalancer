@@ -36,4 +36,4 @@ Run source labels are Signal (`signal`), Dashboard (`dashboard`), Initial setup 
 
 ## Restart and retention
 
-Startup marks leftover `running` Runs and Work Items `interrupted` and never replays them. Terminal Runs and completed/cancelled Work Items older than 30 days are pruned. Pending, running, and interrupted records are retained.
+Startup marks leftover `running` Runs and Work Items `interrupted` and never replays them. Terminal Runs and completed/cancelled Work Items older than 365 days are pruned. Pending, running, and interrupted records are retained.

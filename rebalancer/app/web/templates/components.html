@@ -8,7 +8,7 @@
 {% macro status_label(value) -%}
 {%- set label = value.value if value.value is defined else value -%}
 {%- set normalized = label|lower|replace(' ', '_') -%}
-{{- 'Completed' if normalized == 'terminal' else label -}}
+{{- 'Completed' if normalized == 'terminal' else label|replace('_', ' ')|title -}}
 {%- endmacro %}
 
 {% macro status_badge(value) -%}
