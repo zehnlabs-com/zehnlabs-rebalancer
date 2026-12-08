@@ -2,98 +2,131 @@
 {% import "components.html" as ui %}
 {% block title %}{{ account.account_id }} · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-{% call ui.page_header('Account', account.account_id, 'Configuration, current actions, and recent history.') %}
+{% call ui.page_header('Account', account.account_id, 'Configuration, actions, and history.') %}
   <a class="button button--secondary" href="/accounts">Back to Accounts</a>
 {% endcall %}
 
 <section class="panel" aria-labelledby="account-facts-title">
   <div class="panel__header">
     <div><h2 id="account-facts-title">Account</h2></div>
-    <a class="button button--text button--small" href="/accounts/{{ account.account_id }}/edit">Edit</a>
   </div>
   <div class="panel__body">
-    <dl class="detail-grid">
+    <dl class="detail-grid detail-grid--fill">
       <div><dt>Account</dt><dd>{{ account.account_id }}</dd></div>
       <div><dt>Strategy</dt><dd>{{ account.strategy_name|strategy_name }}</dd></div>
       <div><dt>Replacement Set</dt><dd>{{ account.replacement_set or "None" }}</dd></div>
       <div><dt>Status</dt><dd>{{ "Enabled" if account.enabled else "Disabled" }}</dd></div>
       <div><dt>Trading mode</dt><dd>{{ account.type|upper }}</dd></div>
     </dl>
+
+    {% if account.enabled %}
+    <div class="account-actions" role="group" aria-label="Actions for account {{ account.account_id }}">
+      <a class="button button--secondary" href="/accounts/{{ account.account_id }}/preview">Preview</a>
+      <a class="button" href="/accounts/{{ account.account_id }}/rebalance">Rebalance</a>
+      <a class="button button--secondary" href="/accounts/{{ account.account_id }}/schedule">Schedule</a>
+    </div>
+    {% else %}
+    <p class="muted small account-actions-note">This account is disabled. Enable it on the Accounts page to run actions.</p>
+    {% endif %}
+
+    <section class="account-queue" aria-labelledby="account-queue-title">
+      <h3 id="account-queue-title">Queue</h3>
+      {% if history.active %}
+      <div class="table-shell" role="region" tabindex="0" aria-label="Queued activity table">
+        <table class="data-table data-table--compact">
+          <caption class="visually-hidden">Queued and running actions for account {{ account.account_id }}</caption>
+          <thead><tr><th scope="col">Time</th><th scope="col">Details</th><th scope="col">Status</th></tr></thead>
+          <tbody>
+          {% for item in history.active %}
+            {% set when = item.started_at or item.execute_at %}
+            <tr>
+              <td><a class="mono" href="/work/{{ item.work_id }}" aria-label="Queued action details: {{ item.action|replace('_', ' ')|title }}, {{ item.status|action_status(item.source) }}, {% if item.status == 'running' %}running since{% else %}scheduled{% endif %} {{ when|dashboard_time }}"><time datetime="{{ when }}">{{ when|dashboard_time }}</time></a></td>
+              <td><span class="table-primary"><span class="visually-hidden">Trigger: </span>{{ item.source|action_source }}</span><span class="table-secondary"><span class="visually-hidden">Action: </span>{{ item.action|replace('_', ' ')|title }}</span></td>
+              <td>{{ ui.status_badge(item.status|action_status(item.source)) }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="muted small">Nothing queued.</p>
+      {% endif %}
+    </section>
   </div>
 </section>
 
-<section class="section" aria-labelledby="account-activity-title">
-  <div class="section-heading">
-    <div><h2 id="account-activity-title">Activity</h2><p>Queued and running actions, then the newest retained results.</p></div>
-    {% if history.more_activity %}<a href="/accounts/{{ account.account_id }}/activity" aria-label="View more activity for account {{ account.account_id }}">View more</a>{% endif %}
-  </div>
-  {% if history.active or history.activity %}
-  <div class="table-shell" role="region" tabindex="0" aria-label="Account activity table">
-    <table class="data-table">
-      <caption class="visually-hidden">Activity for account {{ account.account_id }}</caption>
-      <thead><tr><th scope="col">Action</th><th scope="col">Trigger</th><th scope="col">Status</th><th scope="col">Time</th></tr></thead>
-      <tbody>
-      {% for item in history.active %}
-        <tr>
-          <td><a href="/work/{{ item.work_id }}" aria-label="Activity details: {{ item.action|replace('_', ' ')|title }}, {{ item.status|action_status(item.source) }}, scheduled {{ item.execute_at|dashboard_time }}">{{ item.action|replace('_', ' ')|title }}</a></td>
-          <td>{{ item.source|action_source }}</td>
-          <td>{{ ui.status_badge(item.status|action_status(item.source)) }}</td>
-          <td><time datetime="{{ item.execute_at }}">{{ item.execute_at|dashboard_time }}</time></td>
-        </tr>
-      {% endfor %}
-      {% for item in history.activity %}
-        <tr>
-          <td><a href="/work/{{ item.work_id }}" aria-label="Activity details: {{ item.action|replace('_', ' ')|title }}, {{ item.status|action_status(item.source) }}{% if item.finished_at %}, finished {{ item.finished_at|dashboard_time }}{% endif %}">{{ item.action|replace('_', ' ')|title }}</a></td>
-          <td>{{ item.source|action_source }}</td>
-          <td>{{ ui.status_badge(item.status|action_status(item.source)) }}</td>
-          <td>{% if item.finished_at %}<time datetime="{{ item.finished_at }}">{{ item.finished_at|dashboard_time }}</time>{% else %}—{% endif %}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}
-  <div class="panel">
+<div class="history-grid">
+  <section class="section" aria-labelledby="account-activity-title">
+    <div class="section-heading">
+      <div><h2 id="account-activity-title">Activity</h2><p>The newest retained results.</p></div>
+    </div>
+    {% if history.activity %}
+    <div class="table-shell" role="region" tabindex="0" aria-label="Account activity table">
+      <table class="data-table data-table--compact">
+        <caption class="visually-hidden">Activity for account {{ account.account_id }}</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">Details</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+        {% for item in history.activity %}
+          {% set when = item.finished_at or item.execute_at %}
+          <tr>
+            <td><a class="mono" href="/work/{{ item.work_id }}" aria-label="Activity details: {{ item.action|replace('_', ' ')|title }}, {{ item.status|action_status(item.source) }}{% if item.finished_at %}, finished {{ when|dashboard_time }}{% else %}, scheduled {{ when|dashboard_time }}{% endif %}"><time datetime="{{ when }}">{{ when|dashboard_time }}</time></a></td>
+            <td><span class="table-primary"><span class="visually-hidden">Trigger: </span>{{ item.source|action_source }}</span><span class="table-secondary"><span class="visually-hidden">Action: </span>{{ item.action|replace('_', ' ')|title }}</span></td>
+            <td>{{ ui.status_badge(item.status|action_status(item.source), tone=('success' if item.status == 'completed' else none)) }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="panel">
+      {% if history.more_activity %}
+      {% call ui.empty_state('No activity in the last seven days', 'Earlier activity is available under View more.') %}{% endcall %}
+      {% elif account.enabled %}
+      {% call ui.empty_state('No activity yet', 'Use Preview or Rebalance above to create the first result.') %}{% endcall %}
+      {% else %}
+      {% call ui.empty_state('No activity yet', 'Enable this account on the Accounts page to run Preview or Rebalance.') %}{% endcall %}
+      {% endif %}
+    </div>
+    {% endif %}
     {% if history.more_activity %}
-    {% call ui.empty_state('No activity in the last seven days', 'Earlier activity is available under View more.') %}{% endcall %}
-    {% else %}
-    {% call ui.empty_state('No activity yet', 'Preview or rebalance this account from the Accounts page.') %}{% endcall %}
+    <p class="history-more"><a href="/accounts/{{ account.account_id }}/activity" aria-label="View more activity for account {{ account.account_id }}">View more</a></p>
     {% endif %}
-  </div>
-  {% endif %}
-</section>
+  </section>
 
-<section class="section" aria-labelledby="account-runs-title">
-  <div class="section-heading">
-    <div><h2 id="account-runs-title">Runs</h2><p>The newest retained results.</p></div>
-    {% if history.more_runs %}<a href="/accounts/{{ account.account_id }}/runs" aria-label="View more runs for account {{ account.account_id }}">View more</a>{% endif %}
-  </div>
-  {% if history.runs %}
-  <div class="table-shell" role="region" tabindex="0" aria-label="Account run history table">
-    <table class="data-table">
-      <caption class="visually-hidden">Runs for account {{ account.account_id }}</caption>
-      <thead><tr><th scope="col">Requested</th><th scope="col">Type</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
-      <tbody>
-      {% for run in history.runs %}
-        <tr>
-          <td><a href="/runs/{{ run.run_id }}" aria-label="Run results for run {{ run.run_id }}"><time class="table-primary mono" datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></a></td>
-          <td>{{ run.run_mode|replace('_', ' ')|title }}</td>
-          <td>{{ run.source_label }}</td>
-          <td>{{ ui.status_badge(run.status) }}</td>
-          <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}—{% endif %}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}
-  <div class="panel">
-    {% if history.more_runs %}
-    {% call ui.empty_state('No Runs in the last seven days', 'Earlier runs are available under View more.') %}{% endcall %}
+  <section class="section" aria-labelledby="account-runs-title">
+    <div class="section-heading">
+      <div><h2 id="account-runs-title">Runs</h2><p>The newest retained results.</p></div>
+    </div>
+    {% if history.runs %}
+    <div class="table-shell" role="region" tabindex="0" aria-label="Account run history table">
+      <table class="data-table data-table--compact">
+        <caption class="visually-hidden">Runs for account {{ account.account_id }}</caption>
+        <thead><tr><th scope="col">Requested</th><th scope="col">Details</th><th scope="col">Outcome</th></tr></thead>
+        <tbody>
+        {% for run in history.runs %}
+          <tr>
+            <td><a class="mono" href="/runs/{{ run.run_id }}" aria-label="Run results for run {{ run.run_id }}, requested {{ run.requested_at|dashboard_time }}"><time datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></a><span class="table-secondary mono">{{ run.run_id }}</span></td>
+            <td><span class="table-primary"><span class="visually-hidden">Source: </span>{{ run.source_label }}</span><span class="table-secondary"><span class="visually-hidden">Type: </span>{{ run.run_mode|replace('_', ' ')|title }}</span></td>
+            <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}{{ ui.status_badge(run.status) }}{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% else %}
-    {% call ui.empty_state('No Runs yet', 'Preview or rebalance this account from the Accounts page.') %}{% endcall %}
+    <div class="panel">
+      {% if history.more_runs %}
+      {% call ui.empty_state('No Runs in the last seven days', 'Earlier runs are available under View more.') %}{% endcall %}
+      {% elif account.enabled %}
+      {% call ui.empty_state('No Runs yet', 'Use Preview or Rebalance above to create the first run.') %}{% endcall %}
+      {% else %}
+      {% call ui.empty_state('No Runs yet', 'Enable this account on the Accounts page to run Preview or Rebalance.') %}{% endcall %}
+      {% endif %}
+    </div>
     {% endif %}
-  </div>
-  {% endif %}
-</section>
+    {% if history.more_runs %}
+    <p class="history-more"><a href="/accounts/{{ account.account_id }}/runs" aria-label="View more runs for account {{ account.account_id }}">View more</a></p>
+    {% endif %}
+  </section>
+</div>
 {% endblock %}

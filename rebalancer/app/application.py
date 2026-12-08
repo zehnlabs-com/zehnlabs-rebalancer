@@ -166,7 +166,6 @@ class AccountHistoryPreview(BaseModel):
 class AccountActivityPage(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    active: tuple[WorkItem, ...]
     items: tuple[WorkItem, ...]
     has_more: bool
 
@@ -551,13 +550,6 @@ class RebalancerApplication:
             newest_first=True,
         )
         return AccountActivityPage(
-            active=tuple(
-                self.state.list_work_items(
-                    account_id=account_id,
-                    statuses=_ACTIVE_WORK_STATUSES,
-                    limit=None,
-                )
-            ),
             items=tuple(history[:HISTORY_PAGE_SIZE]),
             has_more=len(history) > HISTORY_PAGE_SIZE,
         )

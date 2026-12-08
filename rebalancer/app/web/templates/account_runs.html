@@ -10,17 +10,15 @@
   <div class="section-heading"><div><h2 id="account-run-history-title">Run history</h2><p>Newest first.</p></div></div>
   {% if view.runs %}
   <div class="table-shell" role="region" tabindex="0" aria-label="Account run history table">
-    <table class="data-table">
+    <table class="data-table data-table--compact">
       <caption class="visually-hidden">Runs for account {{ account.account_id }}</caption>
-      <thead><tr><th scope="col">Requested</th><th scope="col">Type</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col">Outcome</th></tr></thead>
+      <thead><tr><th scope="col">Requested</th><th scope="col">Details</th><th scope="col">Outcome</th></tr></thead>
       <tbody>
       {% for run in view.runs %}
         <tr>
-          <td><a href="/runs/{{ run.run_id }}" aria-label="Run results for run {{ run.run_id }}"><time class="table-primary mono" datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></a><span class="table-secondary mono">{{ run.run_id }}</span></td>
-          <td>{{ run.run_mode|replace('_', ' ')|title }}</td>
-          <td>{{ run.source_label }}</td>
-          <td>{{ ui.status_badge(run.status) }}</td>
-          <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}—{% endif %}</td>
+          <td><a class="mono" href="/runs/{{ run.run_id }}" aria-label="Run results for run {{ run.run_id }}, requested {{ run.requested_at|dashboard_time }}"><time datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></a><span class="table-secondary mono">{{ run.run_id }}</span></td>
+          <td><span class="table-primary"><span class="visually-hidden">Source: </span>{{ run.source_label }}</span><span class="table-secondary"><span class="visually-hidden">Type: </span>{{ run.run_mode|replace('_', ' ')|title }}</span></td>
+          <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}{{ ui.status_badge(run.status) }}{% endif %}</td>
         </tr>
       {% endfor %}
       </tbody>
@@ -31,7 +29,7 @@
     {% if page_number > 1 %}
     {% call ui.empty_state('No runs on this page', 'Use Previous to return to newer runs.') %}{% endcall %}
     {% else %}
-    {% call ui.empty_state('No Runs yet', 'Preview or rebalance this account from the Accounts page.') %}{% endcall %}
+    {% call ui.empty_state('No Runs yet', 'Use Preview or Rebalance on the account page to create the first run.') %}{% endcall %}
     {% endif %}
   </div>
   {% endif %}

@@ -1269,7 +1269,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(self.harness.executor.broker_calls, 0)
 
-    def test_account_activity_keeps_current_actions_ahead_of_paged_history(self):
+    def test_queue_holds_current_actions_and_activity_pages_history(self):
         for index in range(205):
             token = f"historical-action-{index}"
             item = WorkItem(
@@ -1293,16 +1293,23 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         ).item
         client, _ = self.harness.login()
 
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        queue, activity = view.split('id="account-queue-title"', 1)[1].split(
+            'id="account-activity-title"', 1
+        )
+        self.assertIn(pending.work_id, queue)
+        self.assertNotIn(pending.work_id, activity)
+
         first = client.get(f"/accounts/{ACCOUNT_ID}/activity")
         self.assertEqual(first.status_code, 200)
-        self.assertIn(pending.work_id, first.text)
+        self.assertNotIn(pending.work_id, first.text)
+        self.assertNotIn("Current", first.text)
         self.assertEqual(first.text.count("historical-action-"), 50)
         self.assertIn("Next", first.text)
         self.assertNotIn(">Previous<", first.text)
 
         second = client.get(f"/accounts/{ACCOUNT_ID}/activity?page=2")
         self.assertEqual(second.text.count("historical-action-"), 50)
-        self.assertIn(pending.work_id, second.text)
         self.assertIn(">Previous<", second.text)
 
         last = client.get(f"/accounts/{ACCOUNT_ID}/activity?page=5")
@@ -1351,7 +1358,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
         history = client.get(f"/accounts/{ACCOUNT_ID}/activity").text
         self.assertIn(old.work_id, history)
-        self.assertIn("<th scope=\"col\">Finished</th>", history)
+        self.assertIn('<th scope="col">Time</th>', history)
+        self.assertIn('<th scope="col">Details</th>', history)
+        self.assertIn('<span class="visually-hidden">Trigger: </span>Requested by you', history)
+        self.assertIn('<span class="visually-hidden">Action: </span>Rebalance', history)
 
         recent = self.harness.application.submit_work(
             ACCOUNT_ID, WorkAction.PREVIEW, "window-recent"
@@ -1439,6 +1449,123 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("No Runs in the last seven days", view)
         self.assertIn('aria-label="View more runs for account', view)
 
+    def test_account_view_groups_history_and_renders_two_line_details(self):
+        self.harness.record_successful_preview(run_id="layout-run")
+        client, _ = self.harness.login()
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+
+        self.assertIn('class="history-grid"', view)
+        self.assertIn('class="data-table data-table--compact"', view)
+        self.assertIn(
+            '<span class="table-primary"><span class="visually-hidden">Source: </span>'
+            'Initial setup</span><span class="table-secondary">'
+            '<span class="visually-hidden">Type: </span>Preview</span>',
+            view,
+        )
+        self.assertIn('<th scope="col">Requested</th>', view)
+        self.assertIn('<th scope="col">Outcome</th>', view)
+
+    def test_work_detail_badge_is_not_success_when_the_run_failed(self):
+        item = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.PREVIEW, "failed-run"
+        ).item
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="failed-run-id",
+            batch_id="failed-run-batch",
+            account=self.harness.account,
+            trading_mode="paper",
+            run_mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_work_batch(
+            [WorkRunStart(work_id=item.work_id, run=start)], requested
+        )
+        record = RunRecord(
+            run_id="failed-run-id",
+            account_id=ACCOUNT_ID,
+            strategy_name="strategy-one",
+            mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            started_at=requested,
+            finished_at=utc_now_text(self.harness.clock.now()),
+            outcome=RunOutcome.FAILED,
+            failure_reason=FailureReason.ALLOCATIONS_UNAVAILABLE,
+        )
+        self.harness.state.complete_work_item(
+            item.work_id,
+            AccountRunResult(
+                run_id="failed-run-id",
+                account_id=ACCOUNT_ID,
+                strategy_name="strategy-one",
+                mode=RunMode.PREVIEW,
+                source=RunSource.DASHBOARD,
+                outcome=RunOutcome.FAILED,
+                failure_reason=FailureReason.ALLOCATIONS_UNAVAILABLE,
+                record=record,
+            ),
+        )
+        client, _ = self.harness.login()
+
+        detail = client.get(f"/work/{item.work_id}").text
+
+        self.assertIn('data-status="finished"', detail)
+        self.assertNotIn("status-badge--success", detail)
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        self.assertIn('status-badge--success" data-status="finished"', view)
+
+    def test_disabled_account_hides_actions_and_adjusts_guidance(self):
+        self.harness.state.replace_accounts(
+            "paper",
+            [
+                AccountConfig(
+                    account_id=ACCOUNT_ID,
+                    type="paper",
+                    strategy_name="strategy-one",
+                    enabled=False,
+                )
+            ],
+        )
+        client, _ = self.harness.login()
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+
+        for action in ("preview", "rebalance", "schedule"):
+            with self.subTest(action=action):
+                self.assertNotIn(f'href="/accounts/{ACCOUNT_ID}/{action}"', view)
+        self.assertIn("This account is disabled.", view)
+        self.assertIn("Enable this account on the Accounts page", view)
+
+    def test_queue_announces_a_running_action_as_running(self):
+        item = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.REBALANCE, "queue-running"
+        ).item
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="queue-running-run",
+            batch_id="queue-running-batch",
+            account=self.harness.account,
+            trading_mode="paper",
+            run_mode=RunMode.LIVE,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_work_batch(
+            [WorkRunStart(work_id=item.work_id, run=start)], requested
+        )
+        client, _ = self.harness.login()
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        queue = view.split('id="account-queue-title"', 1)[1].split(
+            'id="account-activity-title"', 1
+        )[0]
+
+        self.assertIn("running since", queue)
+        self.assertIn("In Progress", queue)
+
     def test_history_pages_bound_page_numbers(self):
         client, _ = self.harness.login()
         for query in ("page=0", "page=-3", "page=abc", "page=1000000000000000000000000"):
@@ -1512,6 +1639,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn(f'href="/runs/{recent}"', view.text)
         self.assertNotIn(f'href="/runs/{old}"', view.text)
         self.assertEqual(view.text.count(">View more</a>"), 1)
+        self.assertGreater(view.text.index(">View more</a>"), view.text.index("</table>"))
         self.assertIn(f'href="/accounts/{ACCOUNT_ID}/runs"', view.text)
         self.assertIn(f'aria-label="View more runs for account {ACCOUNT_ID}"', view.text)
 
@@ -1579,12 +1707,13 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         listing = client.get(f"/accounts/{ACCOUNT_ID}/runs")
         detail = client.get(f"/runs/{run_id}")
 
-        self.assertIn('data-status="terminal"', listing.text)
-        self.assertIn("Completed", listing.text)
-        self.assertNotIn("Terminal", listing.text)
+        self.assertIn(f'<a class="mono" href="/runs/{run_id}"', listing.text)
         self.assertIn('data-status="previewed"', listing.text)
-        self.assertIn('<th scope="col">Type</th>', listing.text)
-        self.assertIn("<td>Preview</td>", listing.text)
+        self.assertIn('<th scope="col">Details</th>', listing.text)
+        self.assertIn('<th scope="col">Outcome</th>', listing.text)
+        self.assertNotIn('<th scope="col">Type</th>', listing.text)
+        self.assertIn("Initial setup", listing.text)
+        self.assertIn(">Preview<", listing.text)
         self.assertNotIn("PAPER · Preview", listing.text)
         self.assertIn("Trading mode", detail.text)
         self.assertIn("Run type", detail.text)
@@ -2110,6 +2239,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
                 self.assertEqual(view.status_code, 200)
                 self.assertIn("Previewed", view.text)
                 self.assertIn("Finished", view.text)
+                self.assertIn('status-badge--success" data-status="finished"', view.text)
         self.assertEqual(self.harness.executor.place_calls, 0)
         self.assertEqual(self.harness.executor.cancel_calls, 0)
         self.assertEqual(len(self.harness.state.list_work_items(limit=200)), 2)
@@ -2375,18 +2505,30 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             ["DU9", "DU999", "DU1000", "DU9999", "U3"],
         )
 
-    def test_account_card_actions_share_the_schedule_button_style(self):
+    def test_account_details_page_owns_the_actions_and_cards_do_not(self):
         client, _csrf = self.harness.login()
 
-        page = client.get("/accounts")
-
+        accounts = client.get("/accounts").text
         for action in ("preview", "rebalance", "schedule"):
             with self.subTest(action=action):
-                self.assertIn(
-                    f'<a class="button button--text button--small" '
-                    f'href="/accounts/{ACCOUNT_ID}/{action}"',
-                    page.text,
-                )
+                self.assertNotIn(f'href="/accounts/{ACCOUNT_ID}/{action}"', accounts)
+
+        details = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        self.assertIn(
+            f'<a class="button button--secondary" '
+            f'href="/accounts/{ACCOUNT_ID}/preview">Preview</a>',
+            details,
+        )
+        self.assertIn(
+            f'<a class="button" href="/accounts/{ACCOUNT_ID}/rebalance">Rebalance</a>',
+            details,
+        )
+        self.assertIn(
+            f'<a class="button button--secondary" '
+            f'href="/accounts/{ACCOUNT_ID}/schedule">Schedule</a>',
+            details,
+        )
+        self.assertNotIn(f'href="/accounts/{ACCOUNT_ID}/edit"', details)
 
     def test_empty_overview_add_accounts_only_navigates_to_accounts(self):
         fresh = DashboardHarness(
@@ -2525,10 +2667,17 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
                 [account.account_id for account in fresh.state.list_accounts("paper")],
                 [ACCOUNT_ID],
             )
-            self.assertIn(f"/accounts/{ACCOUNT_ID}/preview", saved.text)
+            self.assertIn(f'href="/accounts/{ACCOUNT_ID}/view"', saved.text)
+            self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", saved.text)
             self.assertIn("Strategy One", saved.text)
             self.assertEqual(fresh.state.list_work_items(limit=200), [])
             self.assertEqual(fresh.state.list_runs(limit=1), [])
+
+            details = client.get(f"/accounts/{ACCOUNT_ID}/view")
+            self.assertEqual(details.status_code, 200)
+            for action in ("preview", "rebalance", "schedule"):
+                with self.subTest(action=action):
+                    self.assertIn(f'href="/accounts/{ACCOUNT_ID}/{action}"', details.text)
 
             overview = client.get("/")
             self.assertIn("Accounts are configured", overview.text)

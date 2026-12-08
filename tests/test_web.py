@@ -422,7 +422,8 @@ class AccountRouteTests(unittest.TestCase):
         self.assertEqual(self.application.saved[0].account_id, "U300001")
         self.assertEqual(self.application.saved[0].strategy_name, "strategy-one")
         self.assertEqual(self.application.saved[0].replacement_set, "ira")
-        self.assertIn('/accounts/U300001/preview', saved.text)
+        self.assertIn('href="/accounts/U300001/view"', saved.text)
+        self.assertNotIn('/accounts/U300001/preview', saved.text)
 
     def test_discovery_disables_add_when_all_available_accounts_are_saved(self):
         self.application.saved = [

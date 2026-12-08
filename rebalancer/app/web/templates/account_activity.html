@@ -2,46 +2,24 @@
 {% import "components.html" as ui %}
 {% block title %}Activity · {{ account.account_id }} · Zehnlabs Rebalancer{% endblock %}
 {% block content %}
-{% call ui.page_header('Account history', 'Activity', 'Queued and running actions, then retained activity for this account, newest first.') %}
+{% call ui.page_header('Account history', 'Activity', 'Retained activity for this account, newest first.') %}
   <a class="button button--secondary" href="/accounts/{{ account.account_id }}/view">Back to account</a>
 {% endcall %}
-
-{% if view.active %}
-<section class="section" aria-labelledby="current-activity-title">
-  <div class="section-heading"><div><h2 id="current-activity-title">Current</h2><p>Actions that are queued or running now.</p></div></div>
-  <div class="table-shell" role="region" tabindex="0" aria-label="Current account activity table">
-    <table class="data-table">
-      <caption class="visually-hidden">Current activity for account {{ account.account_id }}</caption>
-      <thead><tr><th scope="col">Action</th><th scope="col">Trigger</th><th scope="col">Status</th><th scope="col">Scheduled time</th></tr></thead>
-      <tbody>
-      {% for item in view.active %}
-        <tr>
-          <td><a href="/work/{{ item.work_id }}" aria-label="Activity details: {{ item.action|replace('_', ' ')|title }}, {{ item.status|action_status(item.source) }}, scheduled {{ item.execute_at|dashboard_time }}">{{ item.action|replace('_', ' ')|title }}</a></td>
-          <td>{{ item.source|action_source }}</td>
-          <td>{{ ui.status_badge(item.status|action_status(item.source)) }}</td>
-          <td><time datetime="{{ item.execute_at }}">{{ item.execute_at|dashboard_time }}</time></td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-{% endif %}
 
 <section class="section" aria-labelledby="activity-history-title">
   <div class="section-heading"><div><h2 id="activity-history-title">History</h2><p>Finished activity, newest first.</p></div></div>
   {% if view.items %}
   <div class="table-shell" role="region" tabindex="0" aria-label="Account activity history table">
-    <table class="data-table">
+    <table class="data-table data-table--compact">
       <caption class="visually-hidden">Activity history for account {{ account.account_id }}</caption>
-      <thead><tr><th scope="col">Action</th><th scope="col">Trigger</th><th scope="col">Status</th><th scope="col">Finished</th></tr></thead>
+      <thead><tr><th scope="col">Time</th><th scope="col">Details</th><th scope="col">Status</th></tr></thead>
       <tbody>
       {% for item in view.items %}
+        {% set when = item.finished_at or item.execute_at %}
         <tr>
-          <td><a href="/work/{{ item.work_id }}" aria-label="Activity details: {{ item.action|replace('_', ' ')|title }}, {{ item.status|action_status(item.source) }}{% if item.finished_at %}, finished {{ item.finished_at|dashboard_time }}{% endif %}">{{ item.action|replace('_', ' ')|title }}</a></td>
-          <td>{{ item.source|action_source }}</td>
-          <td>{{ ui.status_badge(item.status|action_status(item.source)) }}</td>
-          <td>{% if item.finished_at %}<time datetime="{{ item.finished_at }}">{{ item.finished_at|dashboard_time }}</time>{% else %}—{% endif %}</td>
+          <td><a class="mono" href="/work/{{ item.work_id }}" aria-label="Activity details: {{ item.action|replace('_', ' ')|title }}, {{ item.status|action_status(item.source) }}{% if item.finished_at %}, finished {{ when|dashboard_time }}{% else %}, scheduled {{ when|dashboard_time }}{% endif %}"><time datetime="{{ when }}">{{ when|dashboard_time }}</time></a></td>
+          <td><span class="table-primary"><span class="visually-hidden">Trigger: </span>{{ item.source|action_source }}</span><span class="table-secondary"><span class="visually-hidden">Action: </span>{{ item.action|replace('_', ' ')|title }}</span></td>
+          <td>{{ ui.status_badge(item.status|action_status(item.source), tone=('success' if item.status == 'completed' else none)) }}</td>
         </tr>
       {% endfor %}
       </tbody>
@@ -52,7 +30,7 @@
     {% if page_number > 1 %}
     {% call ui.empty_state('No activity on this page', 'Use Previous to return to newer activity.') %}{% endcall %}
     {% else %}
-    {% call ui.empty_state('No finished activity yet', 'Preview or rebalance this account from the Accounts page.') %}{% endcall %}
+    {% call ui.empty_state('No finished activity yet', 'Use Preview or Rebalance on the account page to create the first result.') %}{% endcall %}
     {% endif %}
   </div>
   {% endif %}
