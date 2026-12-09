@@ -1294,6 +1294,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         client, _ = self.harness.login()
 
         view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        self.assertIn('<section class="section" aria-labelledby="account-queue-title">', view)
+        self.assertIn('<h2 id="account-queue-title">Queue</h2>', view)
+        self.assertIn("Actions waiting to run or running now.", view)
         queue, activity = view.split('id="account-queue-title"', 1)[1].split(
             'id="account-activity-title"', 1
         )
@@ -1639,7 +1642,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn(f'href="/runs/{recent}"', view.text)
         self.assertNotIn(f'href="/runs/{old}"', view.text)
         self.assertEqual(view.text.count(">View more</a>"), 1)
-        self.assertGreater(view.text.index(">View more</a>"), view.text.index("</table>"))
+        self.assertLess(view.text.index(">View more</a>"), view.text.index("</table>"))
         self.assertIn(f'href="/accounts/{ACCOUNT_ID}/runs"', view.text)
         self.assertIn(f'aria-label="View more runs for account {ACCOUNT_ID}"', view.text)
 
@@ -2514,20 +2517,17 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
                 self.assertNotIn(f'href="/accounts/{ACCOUNT_ID}/{action}"', accounts)
 
         details = client.get(f"/accounts/{ACCOUNT_ID}/view").text
-        self.assertIn(
-            f'<a class="button button--secondary" '
-            f'href="/accounts/{ACCOUNT_ID}/preview">Preview</a>',
-            details,
-        )
-        self.assertIn(
-            f'<a class="button" href="/accounts/{ACCOUNT_ID}/rebalance">Rebalance</a>',
-            details,
-        )
-        self.assertIn(
-            f'<a class="button button--secondary" '
-            f'href="/accounts/{ACCOUNT_ID}/schedule">Schedule</a>',
-            details,
-        )
+        for action, label in (
+            ("preview", "Preview"),
+            ("rebalance", "Rebalance"),
+            ("schedule", "Schedule"),
+        ):
+            with self.subTest(action=action):
+                self.assertIn(
+                    f'<a class="button button--text button--small" '
+                    f'href="/accounts/{ACCOUNT_ID}/{action}">{label}</a>',
+                    details,
+                )
         self.assertNotIn(f'href="/accounts/{ACCOUNT_ID}/edit"', details)
 
     def test_empty_overview_add_accounts_only_navigates_to_accounts(self):
