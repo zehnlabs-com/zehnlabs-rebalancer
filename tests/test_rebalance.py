@@ -12,16 +12,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ib_async import IB, Stock
+
 import sys as _sys
 
 REPO = Path(__file__).resolve().parents[1]
 _sys.path.insert(0, str(REPO / "rebalancer"))
 
-from app_config import AppConfig  # noqa: E402
+from app_config import AppConfig, IBKRConfig  # noqa: E402
 from broker_connector_base import (  # noqa: E402
     AccountDataError,
     AccountState,
     NoPriceError,
+    OrderRequest,
     OrderState,
     OrderStatus,
     Position,
@@ -29,13 +32,15 @@ from broker_connector_base import (  # noqa: E402
     Side,
     WorkingOrder,
 )
-from rebalance_calculator import OptimizationError, plan_buys  # noqa: E402
+from ibkr_connector import IBKRConnection  # noqa: E402
+from rebalance_calculator import OptimizationError, PlannedOrder, plan_buys  # noqa: E402
 
 from app.accounts import AccountConfig  # noqa: E402
 from app.allocations import AllocationsUnavailable  # noqa: E402
 from app.rebalance import (  # noqa: E402
     UNEXPECTED_ORDER_PLACEMENT_MESSAGE,
     RunDeps,
+    _wait_for_orders,
     rebalance_account as _rebalance_account,
 )
 from app.results import (  # noqa: E402
@@ -717,6 +722,60 @@ class OrderFailureTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProgressAwareSellTests(unittest.IsolatedAsyncioTestCase):
+    async def test_waits_for_broker_status_when_one_sell_is_still_pending_submit(self):
+        config = with_sell_timer(300, 1)
+        ib = IB()
+        client_id = 42
+        ib.wrapper.clientId = client_id
+        conn = IBKRConnection(
+            ACCOUNT.account_id, client_id, IBKRConfig(order_placement_delay_seconds=0),
+            SimpleNamespace(trading_mode="paper", ib_port=None),
+        )
+        conn._ib = ib
+        conn._contracts = {symbol: Stock(symbol, "SMART", "USD") for symbol in ("A", "B")}
+
+        def record_fill(handle, quantity):
+            ib.wrapper.orderStatus(
+                int(handle), "Filled", quantity, 0, 10, 1000 + int(handle),
+                0, 10, client_id, "", 0,
+            )
+
+        with (
+            patch.object(ib, "isConnected", return_value=True),
+            patch.object(ib.client, "getReqId", side_effect=[1, 2]),
+            patch.object(ib.client, "placeOrder") as submit,
+        ):
+            first = await conn.place(OrderRequest("A", Side.SELL, 3, None, "run"))
+            record_fill(first, 3)
+            second = await conn.place(OrderRequest("B", Side.SELL, 4, None, "run"))
+
+            timer = DeterministicTimer()
+
+            async def fill_pending_sell(seconds):
+                await timer.sleep(seconds)
+                record_fill(second, 4)
+
+            deps = replace(
+                make_deps(conn, open_clock(), app_config=config, timer=timer),
+                sleep=fill_pending_sell,
+            )
+            fills = await _wait_for_orders(
+                conn,
+                [
+                    (PlannedOrder("A", Side.SELL, 3), first),
+                    (PlannedOrder("B", Side.SELL, 4), second),
+                ],
+                deps,
+                deps.logger,
+            )
+
+        self.assertEqual(timer.sleeps, [1])
+        self.assertEqual(submit.call_count, 2)
+        self.assertEqual(
+            [(order.symbol, order.filled_quantity) for order in fills],
+            [("A", 3), ("B", 4)],
+        )
+
     def single_sell_connection(self, observations):
         fills = dict(FILLS)
         fills["XLE"] = ("never", None)
@@ -946,12 +1005,17 @@ class ProgressAwareSellTests(unittest.IsolatedAsyncioTestCase):
             )(connection, handles)[0]
             return [state]
 
+        def contradictory_remaining(connection, handles):
+            state = sell_observation([0])(connection, handles)[0]
+            return [replace(state, broker_status="PendingSubmit", remaining_quantity=0)]
+
         for name, observation in (
             ("missing", missing),
             ("duplicate", duplicate),
             ("unexpected", unexpected),
             ("mismatched", mismatched),
             ("contradictory", contradictory),
+            ("contradictory remaining", contradictory_remaining),
             ("unavailable", RuntimeError("synthetic-secret")),
         ):
             with self.subTest(name=name):

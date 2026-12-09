@@ -8,6 +8,7 @@ import math
 from typing import Any, Collection, Optional, Sequence
 
 from ib_async import IB, LimitOrder, MarketOrder, RequestError, StartupFetch, Stock
+from ib_async import OrderStatus as IBOrderStatus
 
 from broker_connector_base import (
     AccountState,
@@ -369,7 +370,8 @@ class IBKRConnection(BrokerConnection):
             trade = self._trades.get(handle)
             if trade is None:
                 continue
-            raw = trade.orderStatus.status
+            broker_state = trade.orderStatus
+            raw = broker_state.status
             if raw == "Filled":
                 status = OrderStatus.FILLED
             elif raw in ("Cancelled", "ApiCancelled"):
@@ -387,25 +389,29 @@ class IBKRConnection(BrokerConnection):
                     error_code = int(code)
                     error_message = message or None
                     break
+            remaining = _nonnegative_number(getattr(broker_state, "remaining", None))
+            # ib_async seeds PendingSubmit with zero counts before any broker status.
+            if raw == IBOrderStatus.PendingSubmit and broker_state == IBOrderStatus(
+                orderId=trade.order.orderId, status=IBOrderStatus.PendingSubmit
+            ):
+                remaining = None
             result.append(OrderState(
                 handle=handle,
                 symbol=trade.contract.symbol,
                 side=Side(trade.order.action),
                 quantity=float(trade.order.totalQuantity),
                 status=status,
-                filled_quantity=float(trade.orderStatus.filled),
-                average_fill_price=_price(trade.orderStatus.avgFillPrice),
+                filled_quantity=float(broker_state.filled),
+                average_fill_price=_price(broker_state.avgFillPrice),
                 broker_status=raw or "",
                 broker_error_code=error_code,
                 broker_error_message=error_message,
-                remaining_quantity=_nonnegative_number(
-                    getattr(trade.orderStatus, "remaining", None)
-                ),
+                remaining_quantity=remaining,
                 hold_reason=_nonblank_text(
-                    getattr(trade.orderStatus, "whyHeld", None)
+                    getattr(broker_state, "whyHeld", None)
                 ),
                 market_cap_price=_price(
-                    getattr(trade.orderStatus, "mktCapPrice", None)
+                    getattr(broker_state, "mktCapPrice", None)
                 ),
             ))
         return result

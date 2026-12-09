@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from ib_async import RequestError
+from ib_async import OrderStatus as IBOrderStatus
 
 from app_config import IBKRConfig
 from broker_connector_base import (
@@ -498,6 +499,22 @@ class OrderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.remaining_quantity, 5)
         self.assertEqual(state.hold_reason, "locate pending")
         self.assertEqual(state.market_cap_price, 601.25)
+
+    async def test_preserves_broker_reported_zero_while_pending_submit(self):
+        fake = FakeIB()
+        conn = make_conn(fake, manage=True)
+        conn._contracts = {"SPY": NS(symbol="SPY")}
+        handle = await conn.place(OrderRequest("SPY", Side.SELL, 8, None, "r"))
+        trade = fake.trades[handle]
+        trade.orderStatus = IBOrderStatus(
+            orderId=trade.order.orderId,
+            status=IBOrderStatus.PendingSubmit,
+            clientId=conn.client_id,
+            remaining=0,
+        )
+
+        state = (await conn.order_states([handle]))[0]
+        self.assertEqual(state.remaining_quantity, 0.0)
 
     async def test_order_state_normalizes_blank_and_invalid_sell_diagnostics(self):
         fake = FakeIB()

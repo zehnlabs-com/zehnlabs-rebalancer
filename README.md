@@ -109,6 +109,8 @@ The dashboard stays available when Gateway, Zehnlabs, or Ably is unavailable and
 
 Each run fetches allocations, validates/scales targets, applies an optional built-in Replacement Set, cancels this application's earlier working orders, and refreshes account state before planning. Live execution submits market sells and waits for every required fill, then requests fresh cash and positions from IBKR before planning limit buys. That post-sell Account-state request is attempted once and retried up to five times, 30 seconds apart; if every attempt fails, the Run stops before buys. The sell wait has a rolling five-minute inactivity deadline: progress by any sell resets the timer, and there is no total-time cap while fills continue. The run finishes when IBKR acknowledges every intended buy; it does not wait for accepted buys to fill. IBKR is whole-share-only in this application.
 
+A newly submitted sell can briefly show `PendingSubmit` while the rebalancer waits for its first broker status.
+
 Safety behavior includes a fixed 0.25% cash reserve outside strategy capital, 0.5% buy-limit slippage, own-order cancellation, refusal to trade over foreign working orders, no invented prices, a 2% value cross-check, deterministic portfolio-wide optimization, and exactly one next-open retry for every failed or market-closed signal run. Dashboard, initial-setup, scheduled, and retry runs never retry automatically.
 
 See [Rebalancing logic](docs/rebalancing-logic.md) and the ADRs under `docs/adr/`.

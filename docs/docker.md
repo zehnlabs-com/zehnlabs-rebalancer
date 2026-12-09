@@ -20,6 +20,8 @@ Account configuration and management use the dashboard. Do not add bind mounts f
 
 The rebalancer image includes the whole-share solver. Rebuild that service when upgrading the planner and verify a paper Preview before submitting orders.
 
+For an order-handling fix, verify a paper Rebalance that requires sells and buys. Use the Run details to check sell fills and buy acknowledgements, and the rebalancer logs to verify the sequence.
+
 ## Notification configuration
 
 On Overview, select **Settings** in the Notifications card. Enable notifications,
