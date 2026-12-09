@@ -388,7 +388,8 @@ button:not(.quiet-button):disabled:hover {
 }
 
 .panel { overflow: hidden; }
-.panel + .panel, .section { margin-top: 1.5rem; }
+.panel + .panel, .section { margin-top: var(--section-gap, 1.5rem); }
+.account-page { --section-gap: 1.875rem; }
 
 .panel__header {
   display: flex;
@@ -795,9 +796,9 @@ fieldset.account-card {
   border-top: 1px solid var(--border);
 }
 
-.history-grid { margin-top: 1.5rem; }
+.history-grid { margin-top: var(--section-gap, 1.5rem); }
 .history-grid > .section { margin-top: 0; }
-.history-grid > .section + .section { margin-top: 1.5rem; }
+.history-grid > .section + .section { margin-top: var(--section-gap, 1.5rem); }
 
 .data-table--compact time { white-space: nowrap; }
 
@@ -866,11 +867,11 @@ fieldset.account-card {
 .detail-grid > div {
   min-width: 0;
   padding: 1rem 1.2rem;
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
 }
 
 .detail-grid > div:nth-child(odd) { border-right: 1px solid var(--border); }
-.detail-grid > div:nth-last-child(-n + 2) { border-bottom: 0; }
+.detail-grid > div:nth-child(-n + 2) { border-top: 0; }
 
 .detail-grid dt {
   margin-bottom: 0.3rem;
@@ -901,6 +902,13 @@ fieldset.account-card {
 .run-details > summary h2 { display: inline; }
 .run-details:not([open]) > summary { border-bottom: 0; }
 .run-details > summary:focus-visible { outline-offset: -3px; }
+.run-details .stack > section + section { position: relative; padding-top: 1.25rem; }
+.run-details .stack > section + section::before {
+  content: "";
+  position: absolute;
+  inset: 0 12.5% auto;
+  border-top: 1px solid var(--border);
+}
 
 .confirmation-shell {
   display: grid;
@@ -1007,8 +1015,10 @@ fieldset.account-card {
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .step { min-height: auto; }
   .form-grid, .detail-grid, .account-summary { grid-template-columns: 1fr; }
-  .detail-grid > div, .detail-grid > div:nth-child(odd), .detail-grid > div:nth-last-child(-n + 2) { border-right: 0; border-bottom: 1px solid var(--border); }
-  .detail-grid > div:last-child { border-bottom: 0; }
+  .detail-grid > div,
+  .detail-grid > div:nth-child(odd) { border-right: 0; }
+  .detail-grid > div:nth-child(-n + 2) { border-top: 1px solid var(--border); }
+  .detail-grid > div:first-child { border-top: 0; }
 }
 
 @media (max-width: 38rem) {

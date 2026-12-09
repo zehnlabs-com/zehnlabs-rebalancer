@@ -1468,6 +1468,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertIn('<th scope="col">Requested</th>', view)
         self.assertIn('<th scope="col">Outcome</th>', view)
+        self.assertIn('<div class="account-page">', view)
+        self.assertNotIn('<span class="table-secondary mono">', view)
+        self.assertNotIn("layout-run</span>", view)
 
     def test_work_detail_badge_is_not_success_when_the_run_failed(self):
         item = self.harness.application.submit_work(
@@ -1711,6 +1714,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         detail = client.get(f"/runs/{run_id}")
 
         self.assertIn(f'<a class="mono" href="/runs/{run_id}"', listing.text)
+        self.assertNotIn('<span class="table-secondary mono">', listing.text)
+        self.assertNotIn(f">{run_id}</span>", listing.text)
         self.assertIn('data-status="previewed"', listing.text)
         self.assertIn('<th scope="col">Details</th>', listing.text)
         self.assertIn('<th scope="col">Outcome</th>', listing.text)

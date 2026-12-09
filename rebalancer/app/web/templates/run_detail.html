@@ -102,7 +102,7 @@
       {% for section in view.investigation %}
       <section aria-labelledby="investigation-section-{{ loop.index }}">
         <h3 id="investigation-section-{{ loop.index }}">{{ section.title }}</h3>
-        <dl class="detail-grid">{% for item in section.items %}<div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>{% endfor %}</dl>
+        <dl class="detail-grid detail-grid--fill">{% for item in section.items %}<div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>{% endfor %}</dl>
       </section>
       {% endfor %}
     </div>

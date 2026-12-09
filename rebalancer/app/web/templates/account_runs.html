@@ -16,7 +16,7 @@
       <tbody>
       {% for run in view.runs %}
         <tr>
-          <td><a class="mono" href="/runs/{{ run.run_id }}" aria-label="Run results for run {{ run.run_id }}, requested {{ run.requested_at|dashboard_time }}"><time datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></a><span class="table-secondary mono">{{ run.run_id }}</span></td>
+          <td><a class="mono" href="/runs/{{ run.run_id }}" aria-label="Run results, requested {{ run.requested_at|dashboard_time }}"><time datetime="{{ run.requested_at }}">{{ run.requested_at|dashboard_time }}</time></a></td>
           <td><span class="table-primary"><span class="visually-hidden">Source: </span>{{ run.source_label }}</span><span class="table-secondary"><span class="visually-hidden">Type: </span>{{ run.run_mode|replace('_', ' ')|title }}</span></td>
           <td>{% if run.outcome %}{{ ui.status_badge(run.outcome) }}{% else %}{{ ui.status_badge(run.status) }}{% endif %}</td>
         </tr>
