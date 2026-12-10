@@ -29,6 +29,7 @@ from app.results import (  # noqa: E402
     WorkAction,
 )
 from app.services.notification_service import (  # noqa: E402
+    Message,
     NotificationContext,
     NotificationKind,
     WebhookNotifier,
@@ -435,6 +436,58 @@ class WebhookNotifierTests(unittest.IsolatedAsyncioTestCase):
                 base_result(), NotificationContext(kind=NotificationKind.SUCCESS)
             )
         session.assert_not_called()
+
+    async def test_send_message_delivers_a_non_run_message(self):
+        message = Message(
+            title="\u26a0\ufe0f Brokerage connection disrupted",
+            body="Connection to your brokerage has been disrupted.",
+            tags=["warning"],
+        )
+        settings = NotificationSettings(enabled=True, destination="synthetic-topic")
+        logger = logging.getLogger("test_send_message")
+        with patch(
+            "app.services.notification_service.aiohttp.ClientSession"
+        ) as client_session:
+            session = MagicMock()
+            client_session.return_value.__aenter__.return_value = session
+            session.post.return_value.__aenter__.return_value.status = 200
+            with self.assertNoLogs(logger, level="ERROR"):
+                await WebhookNotifier(
+                    lambda: settings, logger=logger
+                ).send_message(message)
+        session.post.assert_called_once_with(
+            URL("https://ntfy.sh/synthetic-topic"),
+            data=b"Connection to your brokerage has been disrupted.",
+            headers={
+                "Content-Type": "text/plain; charset=utf-8",
+                "Title": message.title,
+                "Priority": "default",
+                "Tags": "warning",
+            },
+            allow_redirects=False,
+        )
+
+    async def test_send_message_is_silent_when_notifications_are_disabled(self):
+        with patch("app.services.notification_service.aiohttp.ClientSession") as session:
+            await WebhookNotifier(NotificationSettings).send_message(
+                Message(title="title", body="body", tags=[])
+            )
+        session.assert_not_called()
+
+    async def test_send_message_failure_is_logged_not_raised(self):
+        logger = logging.getLogger("test_send_message_failure")
+        settings = NotificationSettings(enabled=True, destination="synthetic-topic")
+        with patch(
+            "app.services.notification_service.aiohttp.ClientSession"
+        ) as client_session:
+            client_session.side_effect = RuntimeError("raw-secret")
+            with self.assertLogs(logger, level="ERROR") as captured:
+                await WebhookNotifier(lambda: settings, logger=logger).send_message(
+                    Message(title="title", body="body", tags=[])
+                )
+        output = "\n".join(captured.output)
+        self.assertIn("RuntimeError", output)
+        self.assertNotIn("raw-secret", output)
 
     async def test_each_send_uses_latest_sqlite_settings_and_expected_payload(self):
         url = "https://hooks.example.test/path%2Frun?callback=path%2Fto%2Fresource"

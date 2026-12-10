@@ -175,9 +175,14 @@ class AccountManager:
                 replacement_sets=self.replacement_sets(),
             )
 
+    def has_enabled_accounts(self) -> bool:
+        """Whether any enabled Account of the current mode needs the Gateway."""
+
+        return bool(self.registry.accounts)
+
     async def _refresh_gateway_readiness(self) -> Optional[tuple[str, ...]]:
         try:
-            return await self._discover_managed_account_ids()
+            return await self.check_gateway_connectivity()
         except ReadinessError:
             return None
         except Exception:
@@ -220,7 +225,14 @@ class AccountManager:
         )
         return True
 
-    async def _discover_managed_account_ids(self) -> tuple[str, ...]:
+    async def check_gateway_connectivity(self) -> tuple[str, ...]:
+        """Probe Gateway connectivity and authentication.
+
+        One read-only API connection, shared by the dashboard readiness badge and
+        the scheduled pre-open/pre-close check. Raises `ReadinessError` when the
+        Gateway cannot be reached or has not finished authenticating.
+        """
+
         port = self.settings.ib_port or (
             self.config.ibkr.ports.live_internal
             if self.settings.trading_mode == "live"

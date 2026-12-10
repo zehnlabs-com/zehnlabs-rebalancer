@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.services.scheduler_service import SchedulerService
+from app.services.scheduler_service import CheckJob, SchedulerService
 from app.state.sqlite import SQLiteState
 
 
@@ -62,7 +62,7 @@ class SchedulerShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(secret, output)
         self.assertIn("RuntimeError", output)
 
-    async def test_stop_waits_for_active_dispatch_before_scheduler_shutdown(self):
+    async def test_stop_waits_for_the_active_job_before_scheduler_shutdown(self):
         with tempfile.TemporaryDirectory() as directory:
             state = SQLiteState(Path(directory) / "state.db")
             state.initialize()
@@ -87,7 +87,48 @@ class SchedulerShutdownTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(work.persisted)
             self.assertEqual(scheduler.shutdown_calls, [False])
-            self.assertIsNone(service._active_dispatch)
+            self.assertEqual(service._active_jobs, set())
+
+    async def test_stop_waits_for_a_running_check_as_well_as_a_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = SQLiteState(Path(directory) / "state.db")
+            state.initialize()
+            work = BlockingWorkManager()
+            check_started = asyncio.Event()
+            release_check = asyncio.Event()
+
+            async def run_check() -> None:
+                check_started.set()
+                await release_check.wait()
+
+            job = CheckJob(
+                job_id="gateway_check", next_run_at=lambda: None, run=run_check
+            )
+            service = SchedulerService(state=state, work_manager=work, checks=(job,))
+            scheduler = FakeScheduler()
+            service.scheduler = scheduler
+            service.running = True
+
+            dispatch = asyncio.create_task(service._dispatch())
+            await work.started.wait()
+            check = asyncio.create_task(service._run_check(job))
+            await check_started.wait()
+
+            stop = asyncio.create_task(service.stop())
+            await asyncio.sleep(0)
+            self.assertFalse(stop.done())
+
+            work.release.set()
+            await asyncio.sleep(0.01)
+            self.assertFalse(stop.done())
+
+            release_check.set()
+            await stop
+            await dispatch
+            await check
+
+            self.assertTrue(work.persisted)
+            self.assertEqual(service._active_jobs, set())
 
 
 if __name__ == "__main__":

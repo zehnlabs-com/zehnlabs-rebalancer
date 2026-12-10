@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Optional, Protocol
 
 import aiohttp
 
@@ -361,8 +361,14 @@ class Notifier(ABC):
         raise NotImplementedError
 
 
+class MessageSender(Protocol):
+    """Sends one already-rendered message to the operator's channel."""
+
+    async def send_message(self, message: Message) -> None: ...
+
+
 class WebhookNotifier(Notifier):
-    """Post one message per Run result to the configured destination."""
+    """Post Run results and standalone messages to the configured destination."""
 
     def __init__(
         self,
@@ -374,17 +380,34 @@ class WebhookNotifier(Notifier):
 
     async def send(self, result: AccountRunResult, context: NotificationContext) -> None:
         try:
-            settings = self._get_settings()
-            if not settings.enabled:
-                self._log.info("Notifications disabled; skipping")
-                return
-            await self._post(settings, render(result, context))
+            await self._deliver(render(result, context))
         except Exception as exc:  # noqa: BLE001 - NTF-3: failures are logged, never raised
             self._log.error(
                 "Failed to send notification for %s (%s)",
                 result.account_id,
                 type(exc).__name__,
             )
+
+    async def send_message(self, message: Message) -> None:
+        """Send a message that is not a Run result (e.g. a Gateway check)."""
+
+        try:
+            await self._deliver(
+                Message(
+                    title=message.title,
+                    body=_cap_body([message.body]),
+                    tags=list(message.tags),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - NTF-3: failures are logged, never raised
+            self._log.error("Failed to send notification (%s)", type(exc).__name__)
+
+    async def _deliver(self, message: Message) -> None:
+        settings = self._get_settings()
+        if not settings.enabled:
+            self._log.info("Notifications disabled; skipping")
+            return
+        await self._post(settings, message)
 
     async def _post(self, settings: NotificationSettings, message: Message) -> None:
         post_url = settings.post_url()

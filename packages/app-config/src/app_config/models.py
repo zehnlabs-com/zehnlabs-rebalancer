@@ -115,6 +115,18 @@ class SchedulerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     market_open_time: str = Field(default="09:35", description="HH:MM, ET")
+    gateway_check_enabled: bool = Field(
+        default=True,
+        description="Check the IBKR Gateway connection before each open and close",
+    )
+    gateway_check_minutes_before_open: int = Field(
+        default=60, ge=0, le=180,
+        description="Minutes before the regular open to check the Gateway",
+    )
+    gateway_check_minutes_before_close: int = Field(
+        default=60, ge=0, le=180,
+        description="Minutes before the regular close to check the Gateway",
+    )
 
     @field_validator("market_open_time")
     @classmethod

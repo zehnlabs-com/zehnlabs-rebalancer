@@ -114,6 +114,15 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.manager.stop()
 
+    async def test_has_enabled_accounts_follows_the_active_registry(self):
+        self.assertFalse(self.manager.has_enabled_accounts())
+        self.registry.replace_active([
+            AccountConfig(
+                account_id="U100001", type="paper", strategy_name="strategy-one"
+            )
+        ])
+        self.assertTrue(self.manager.has_enabled_accounts())
+
     @patch("app.services.account_manager.AllocationsClient", FakeAllocationsClient)
     async def test_save_fetches_each_strategy_once_refreshes_and_reconciles(self):
         accounts = [

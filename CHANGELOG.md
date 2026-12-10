@@ -15,6 +15,10 @@
 - Dashboard polish: Notification settings places the delivery form beside the provider guide on
   desktop, the header mode badge is green when live and grey when paper, account card actions
   share one button style, and Accounts are listed in ascending account-number order.
+- Added a scheduled IBKR Gateway connection check before each regular open and regular close
+  (60 minutes by default, set in code, derived from the exchange calendar including half days).
+  A failed check notifies the operator through the existing notification channel; it never
+  blocks, cancels, or delays trading work.
 
 ## 3.0.0 — Rebalancer refactor
 

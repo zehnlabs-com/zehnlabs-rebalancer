@@ -14,6 +14,7 @@ from .application import RebalancerApplication
 from .market_clock import MarketClock
 from .services.ably_service import AblyEventSubscriber
 from .services.account_manager import AccountManager
+from .services.gateway_check_service import GatewayCheckService
 from .services.notification_service import WebhookNotifier
 from .services.scheduler_service import SchedulerService
 from .services.strategy_executor import StrategyExecutor
@@ -116,7 +117,19 @@ def build_application(
         executor=executor,
         logger=logger,
     )
-    scheduler = SchedulerService(state=state, work_manager=work_manager, logger=logger)
+    gateway_checks = GatewayCheckService(
+        config=app_config,
+        clock=clock,
+        probe=account_manager,
+        sender=notifier,
+        logger=logger,
+    )
+    scheduler = SchedulerService(
+        state=state,
+        work_manager=work_manager,
+        checks=gateway_checks.jobs(),
+        logger=logger,
+    )
     work_manager.set_scheduler(scheduler)
     executor.set_retry_coordinator(work_manager)
     application = RebalancerApplication(
