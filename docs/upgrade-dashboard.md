@@ -6,8 +6,8 @@ This is a breaking state-interface migration.
 2. Back up `.env`, the legacy `accounts.yaml`, `config.yaml`, `data/`, and `ib_settings`.
 3. Compare the legacy `config.yaml` with the shipped v3 defaults. The new release does not import it and uses exact immutable code defaults. Record explicit acceptance of every lost customization before activation.
 4. Start the new stack with a fresh `rebalancer_state` volume and set a strong `DASHBOARD_ADMIN_PASSWORD`.
-5. Log in and confirm Overview briefly shows `Checking` before automatically updating Gateway and Zehnlabs readiness; an external outage must become `Unknown` with a safe explanation without rejecting login. Confirm Overview `Add accounts` only navigates to Accounts and Accounts Add enables only when that login found an unsaved Account and usable Strategy choices. Then use the one-time Account YAML import. Import validates both modes and saves nothing unless every selected Strategy and Replacement Set is valid.
-6. Log out and back in to refresh Account discovery, then Preview every enabled Account with separately supplied paper credentials.
+5. Log in and confirm the Gateway card shows `Ready` or `Disconnected` from the cached background probe and Zehnlabs readiness updates after sign-in; an external outage must show a safe explanation without rejecting login. Confirm Overview `Add accounts` only navigates to Accounts and Accounts Add enables only when the latest Gateway probe found an unsaved Account and usable Strategy choices. Then use the one-time Account YAML import. Import validates both modes and saves nothing unless every selected Strategy and Replacement Set is valid.
+6. Wait for the next background probe (at most one minute), then Preview every enabled Account with separately supplied paper credentials.
 7. Review old pending schedules and recreate only intended work in the dashboard.
 8. Do not replay a legacy manual-request file: whether it executed is ambiguous.
 9. Keep legacy JSONL Run files unchanged in the pre-upgrade backup for their remaining retention period; they are not imported.

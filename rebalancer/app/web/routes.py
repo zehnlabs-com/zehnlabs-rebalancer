@@ -20,7 +20,7 @@ from ..results import WorkAction
 from ..run_detail_presentation import build_run_detail_view
 from ..services.account_manager import ReadinessError
 from ..services.work_manager import UnknownAccountError
-from ..state.models import NotificationPostFormat, NotificationProvider, WorkSource
+from ..state.models import NotificationPostFormat, NotificationProvider
 from ..state.sqlite import OutstandingWorkError, StateError
 from .auth import AuthenticationService, SessionContext
 
@@ -340,8 +340,8 @@ def build_router(
                 status_code=401,
             )
         background = (
-            BackgroundTask(application.refresh_readiness)
-            if application.begin_readiness_refresh()
+            BackgroundTask(application.refresh_zehnlabs_readiness)
+            if application.begin_zehnlabs_refresh()
             else None
         )
         response = RedirectResponse("/", status_code=303, background=background)
@@ -597,7 +597,7 @@ def build_router(
         if session is None:
             return login_redirect()
         availability = application.account_add_availability()
-        discovery = application.login_discovery()
+        discovery = application.discovery_result()
         if not availability.enabled or discovery is None:
             return RedirectResponse("/accounts", status_code=303)
         return page(

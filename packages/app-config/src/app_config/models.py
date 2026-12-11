@@ -127,6 +127,10 @@ class SchedulerConfig(BaseModel):
         default=60, ge=0, le=180,
         description="Minutes before the regular close to check the Gateway",
     )
+    gateway_probe_interval_seconds: int = Field(
+        default=60, ge=30, le=600,
+        description="Seconds between background IBKR Gateway connection probes",
+    )
 
     @field_validator("market_open_time")
     @classmethod

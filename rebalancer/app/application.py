@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .accounts import AccountConfig
 from .allocations import StrategyCatalogEntry
 from .presentation import format_strategy_name
+from .readiness import GatewayStatus
 from .results import RunOutcome, RunSource, WorkAction
 from .services.account_manager import (
     AccountAddAvailability,
@@ -70,6 +71,7 @@ class ReadinessDisplayState(StrEnum):
     READY = "ready"
     UNVERIFIED = "unverified"
     UNKNOWN = "unknown"
+    DISCONNECTED = "disconnected"
 
 
 def _display_readiness_state(state: ReadinessState) -> ReadinessDisplayState:
@@ -84,6 +86,25 @@ def _display_readiness_state(state: ReadinessState) -> ReadinessDisplayState:
     ):
         return ReadinessDisplayState.UNVERIFIED
     return ReadinessDisplayState.UNKNOWN
+
+
+def _gateway_display(
+    status: GatewayStatus, *, now: datetime, max_age_seconds: float
+) -> tuple[ReadinessDisplayState, str]:
+    """The Gateway card shows Ready only for a fresh, successful probe.
+
+    Every other case, including a cache that stopped being refreshed, is
+    Disconnected: an unmaintained cache is not evidence.
+    """
+
+    if status.state is not ReadinessState.READY:
+        return ReadinessDisplayState.DISCONNECTED, status.message
+    if status.ready_within(now=now, max_age_seconds=max_age_seconds):
+        return ReadinessDisplayState.READY, status.message
+    return (
+        ReadinessDisplayState.DISCONNECTED,
+        "Gateway status is stale. The connection cannot be verified.",
+    )
 
 
 class NotificationReadiness(BaseModel):
@@ -218,21 +239,10 @@ class RebalancerApplication:
     async def status(self) -> DashboardStatus:
         subscriber_status = await self.accounts.subscriber_status()
         pending = self.state.list_work_items(statuses=[WorkStatus.PENDING], limit=1000)
-        gateway = getattr(
-            self.accounts,
-            "gateway_readiness",
-            ExternalReadiness(
-                state=(
-                    ReadinessState.UNVERIFIED
-                    if self.settings.ib_host.strip()
-                    else ReadinessState.MISSING
-                ),
-                message=(
-                    "Gateway connectivity and authentication have not been verified."
-                    if self.settings.ib_host.strip()
-                    else "IB_HOST is missing."
-                ),
-            ),
+        gateway_state, gateway_message = _gateway_display(
+            self.accounts.gateway_status(),
+            now=datetime.now(timezone.utc),
+            max_age_seconds=self.accounts.gateway_max_age_seconds,
         )
         zehnlabs = getattr(
             self.accounts,
@@ -289,30 +299,27 @@ class RebalancerApplication:
                 gateway_configured=bool(self.settings.ib_host),
                 zehnlabs_configured=bool(self.settings.zehnlabs_api_key.strip()),
                 ably_ready=subscriber_status.ably_connected,
-                gateway_state=_display_readiness_state(gateway.state),
-                gateway_message=gateway.message,
+                gateway_state=gateway_state,
+                gateway_message=gateway_message,
                 zehnlabs_state=_display_readiness_state(zehnlabs.state),
                 zehnlabs_message=zehnlabs.message,
                 ably_state=_display_readiness_state(ably.state),
                 ably_message=ably.message,
                 notifications=notifications,
-                checking=(
-                    gateway.state == ReadinessState.CHECKING
-                    or zehnlabs.state == ReadinessState.CHECKING
-                ),
+                checking=(zehnlabs.state == ReadinessState.CHECKING),
                 degraded_error=self.accounts.degraded_error or subscriber_error,
             ),
             critical_storage_error=self.executor.critical_storage_error,
         )
 
-    def begin_readiness_refresh(self) -> bool:
-        return self.accounts.begin_readiness_refresh()
+    def begin_zehnlabs_refresh(self) -> bool:
+        return self.accounts.begin_zehnlabs_refresh()
 
-    async def refresh_readiness(self) -> None:
-        await self.accounts.refresh_readiness()
+    async def refresh_zehnlabs_readiness(self) -> None:
+        await self.accounts.refresh_zehnlabs_readiness()
 
-    def login_discovery(self) -> Optional[DiscoveryResult]:
-        return self.accounts.login_discovery()
+    def discovery_result(self) -> Optional[DiscoveryResult]:
+        return self.accounts.discovery_result()
 
     def account_add_availability(self) -> AccountAddAvailability:
         return self.accounts.account_add_availability()

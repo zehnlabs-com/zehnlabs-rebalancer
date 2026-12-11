@@ -39,6 +39,8 @@ from app.services.account_manager import (
     AccountSaveResult,
     DiscoveryResult,
     ExternalReadiness,
+    GatewayStatus,
+    ReadinessError,
     ReadinessState,
 )
 from app.services.strategy_executor import ExecutionDecision
@@ -132,15 +134,17 @@ class FakeAccountManager:
         self.registry = registry
         self.subscriber = FakeSubscriber()
         self.degraded_error = None
-        self.discovery_calls = 0
         self.catalog_refresh_calls = 0
-        self.discovery_error: Exception | None = None
+        self.catalog_error: Exception | None = None
         self.save_error: Exception | None = None
-        self._login_discovery: DiscoveryResult | None = None
         self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
-        self.gateway_readiness = ExternalReadiness(
-            state=ReadinessState.UNVERIFIED,
-            message="Gateway connectivity and authentication have not been verified.",
+        self._catalog_fetched = False
+        self.gateway_max_age_seconds = 180.0
+        self.gateway = GatewayStatus(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+            accounts=(ACCOUNT_ID,),
+            checked_at=datetime.now(timezone.utc),
         )
         self.zehnlabs_readiness = ExternalReadiness(
             state=ReadinessState.UNVERIFIED,
@@ -150,97 +154,86 @@ class FakeAccountManager:
     async def subscriber_status(self):
         return SimpleNamespace(ably_connected=False)
 
-    def begin_readiness_refresh(self) -> bool:
-        if (
-            self.gateway_readiness.state == ReadinessState.CHECKING
-            or self.zehnlabs_readiness.state == ReadinessState.CHECKING
-        ):
+    def gateway_status(self) -> GatewayStatus:
+        return self.gateway
+
+    def begin_zehnlabs_refresh(self) -> bool:
+        if self.zehnlabs_readiness.state == ReadinessState.CHECKING:
             return False
-        self._login_discovery = None
-        self.gateway_readiness = ExternalReadiness(
-            state=ReadinessState.CHECKING,
-            message="Checking Gateway connectivity and authentication.",
-        )
         self.zehnlabs_readiness = ExternalReadiness(
             state=ReadinessState.CHECKING,
             message="Checking Zehnlabs API-key access.",
         )
         return True
 
-    async def refresh_readiness(self) -> None:
-        self.discovery_calls += 1
-        self._login_discovery = None
-        if self.discovery_error is not None:
-            self.gateway_readiness = ExternalReadiness(
-                state=ReadinessState.UNAVAILABLE,
-                message="Gateway readiness could not be determined.",
-            )
+    async def refresh_zehnlabs_readiness(self) -> None:
+        self.catalog_refresh_calls += 1
+        if self.catalog_error is not None:
             self.zehnlabs_readiness = ExternalReadiness(
                 state=ReadinessState.UNAVAILABLE,
                 message="Zehnlabs readiness could not be determined.",
             )
             return
-        self.gateway_readiness = ExternalReadiness(
-            state=ReadinessState.READY,
-            message="IBKR Gateway connectivity and authentication are verified.",
-        )
+        if not self.settings.zehnlabs_api_key.strip():
+            self.zehnlabs_readiness = ExternalReadiness(
+                state=ReadinessState.MISSING,
+                message="Zehnlabs API key is missing.",
+            )
+            return
         self.zehnlabs_readiness = ExternalReadiness(
-            state=(
-                ReadinessState.READY
-                if self.settings.zehnlabs_api_key.strip()
-                else ReadinessState.MISSING
-            ),
-            message=(
-                "Zehnlabs API-key access is verified."
-                if self.settings.zehnlabs_api_key.strip()
-                else "Zehnlabs API key is missing."
-            ),
+            state=ReadinessState.READY,
+            message="Zehnlabs API-key access is verified.",
         )
-        if self.settings.zehnlabs_api_key.strip():
-            self._strategy_catalog = (
-                StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
-                StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
-            )
-            self._login_discovery = DiscoveryResult(
-                accounts=(ACCOUNT_ID,),
-                strategies=self._strategy_catalog,
-                replacement_sets=(),
-            )
+        self._strategy_catalog = (
+            StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
+            StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
+        )
+        self._catalog_fetched = True
 
-    def login_discovery(self) -> DiscoveryResult | None:
-        return self._login_discovery
+    def discovery_result(self) -> DiscoveryResult | None:
+        accounts = self.gateway.accounts
+        if not accounts or not self._catalog_fetched:
+            return None
+        return DiscoveryResult(
+            accounts=accounts,
+            strategies=self._strategy_catalog,
+            replacement_sets=(),
+        )
 
     def account_add_availability(self) -> AccountAddAvailability:
-        if self._login_discovery is None:
-            checking = (
-                self.gateway_readiness.state == ReadinessState.CHECKING
-                or self.zehnlabs_readiness.state == ReadinessState.CHECKING
-            )
+        discovery = self.discovery_result()
+        if discovery is None:
+            checking = self.zehnlabs_readiness.state == ReadinessState.CHECKING
+            if checking:
+                message = "Checking for accounts to add."
+            elif self.gateway.checked_at is None:
+                message = "Waiting for IBKR Gateway account discovery."
+            else:
+                message = (
+                    "Account discovery is unavailable. The service will retry "
+                    "automatically."
+                )
             return AccountAddAvailability(
                 enabled=False,
                 checking=checking,
-                message=(
-                    "Checking for accounts to add."
-                    if checking
-                    else "Account discovery is unavailable. Log out and back in to retry."
-                ),
+                message=message,
             )
         stored = {
             account.account_id
             for account in self.state.list_accounts(self.settings.trading_mode)
         }
-        if not self._login_discovery.strategies:
+        if not discovery.strategies:
             return AccountAddAvailability(
                 enabled=False,
                 checking=False,
                 message="No Strategies are available to assign.",
             )
-        enabled = bool(set(self._login_discovery.accounts) - stored)
+        enabled = bool(set(discovery.accounts) - stored)
         return AccountAddAvailability(
             enabled=enabled,
             checking=False,
             message=(
-                "Accounts discovered at login are available to add."
+                "Accounts discovered through the Gateway are available to add."
                 if enabled
                 else "No accounts available to add."
             ),
@@ -248,10 +241,13 @@ class FakeAccountManager:
 
     async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
         self.catalog_refresh_calls += 1
+        if self.catalog_error is not None:
+            raise self.catalog_error
         self._strategy_catalog = (
             StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
             StrategyCatalogEntry(name="strategy-two", long_name="Strategy Two"),
         )
+        self._catalog_fetched = True
         return self._strategy_catalog
 
     def strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
@@ -609,10 +605,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("New requests can be submitted", status.text)
         self.assertNotIn("Submissions are available", status.text)
 
-    def test_successful_login_refreshes_external_readiness(self):
+    def test_successful_login_refreshes_only_zehnlabs_readiness(self):
         self.harness.login()
 
-        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 1)
 
     def test_failed_login_does_not_refresh_external_readiness(self):
         client = self.harness.client()
@@ -629,14 +625,14 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 401)
-        self.assertEqual(self.harness.accounts.discovery_calls, 0)
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 0)
 
     def test_readiness_refresh_failure_does_not_block_successful_login(self):
-        self.harness.accounts.discovery_error = RuntimeError("synthetic outage")
+        self.harness.accounts.catalog_error = RuntimeError("synthetic outage")
 
         client, _ = self.harness.login()
 
-        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 1)
         self.assertEqual(client.get("/").status_code, 200)
         accounts = client.get("/accounts")
         self.assertIn(
@@ -645,18 +641,18 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertIn(
             '<p id="account-add-message" class="small muted">'
-            'Account discovery is unavailable. Log out and back in to retry.</p>',
+            'Account discovery is unavailable. The service will retry automatically.</p>',
             accounts.text,
         )
 
-    def test_login_discovery_disables_add_when_every_account_is_saved(self):
+    def test_discovery_result_disables_add_when_every_account_is_saved(self):
         self.harness.close()
         self.harness = DashboardHarness(zehnlabs_api_key="synthetic-key")
         client, _ = self.harness.login()
 
         accounts = client.get("/accounts")
 
-        self.assertEqual(self.harness.accounts.discovery_calls, 1)
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 1)
         self.assertIn('title="No accounts available to add."', accounts.text)
         self.assertRegex(
             accounts.text,
@@ -672,14 +668,14 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertNotIn('id="account-add-message"', accounts.text)
         self.assertIn('href="/accounts/add">Add</a>', accounts.text)
 
-    def test_overview_and_add_use_only_the_login_discovery_result(self):
+    def test_overview_and_add_use_only_the_cached_gateway_discovery_result(self):
         self.harness.close()
         self.harness = DashboardHarness(
             include_account=False,
             zehnlabs_api_key="synthetic-key",
         )
         client, _ = self.harness.login()
-        discovery_calls = self.harness.accounts.discovery_calls
+        catalog_calls = self.harness.accounts.catalog_refresh_calls
 
         overview = client.get("/")
         accounts = client.get("/accounts")
@@ -691,16 +687,17 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn('href="/accounts/add">Add</a>', accounts.text)
         self.assertEqual(add.status_code, 200)
         self.assertIn('<button type="submit">Save</button>', add.text)
-        self.assertEqual(self.harness.accounts.discovery_calls, discovery_calls)
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, catalog_calls)
 
-    def test_accounts_add_action_updates_when_login_discovery_finishes(self):
+    def test_accounts_add_action_updates_when_discovery_result_finishes(self):
         self.harness.close()
         self.harness = DashboardHarness(
             include_account=False,
             zehnlabs_api_key="synthetic-key",
         )
         client, _ = self.harness.login()
-        self.harness.accounts.begin_readiness_refresh()
+        self.harness.accounts._catalog_fetched = False
+        self.harness.accounts.begin_zehnlabs_refresh()
 
         checking = client.get("/accounts")
         self.assertIn('data-checking="true"', checking.text)
@@ -714,7 +711,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             checking.text,
         )
 
-        asyncio.run(self.harness.accounts.refresh_readiness())
+        asyncio.run(self.harness.accounts.refresh_zehnlabs_readiness())
         available = client.get("/accounts/add-action")
 
         self.assertIn('data-checking="false"', available.text)
@@ -722,14 +719,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn('id="account-add-status"', available.text)
         self.assertIn('id="account-add-control"', available.text)
         self.assertNotIn('<h1>', available.text)
-        self.assertIn('class="visually-hidden">Accounts discovered at login are available to add.', available.text)
+        self.assertIn('class="visually-hidden">Accounts discovered through the Gateway are available to add.', available.text)
         self.assertNotIn('id="account-add-message"', available.text)
 
-        self.harness.accounts._login_discovery = DiscoveryResult(
-            accounts=(ACCOUNT_ID,),
-            strategies=(),
-            replacement_sets=(),
-        )
+        self.harness.accounts._strategy_catalog = ()
         unavailable = client.get("/accounts/add-action")
         self.assertIn(
             '<p id="account-add-message" class="small muted">No Strategies are available to assign.</p>',
@@ -743,9 +736,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn('data-status="unverified"', initial.text)
         self.assertIn("Zehnlabs API key is missing", initial.text)
 
-        self.harness.accounts.gateway_readiness = ExternalReadiness(
+        self.harness.accounts.gateway = GatewayStatus(
             state=ReadinessState.UNAVAILABLE,
             message="IBKR Gateway is unreachable or unauthenticated.",
+            accounts=(ACCOUNT_ID,),
+            checked_at=datetime.now(timezone.utc),
         )
         self.harness.accounts.zehnlabs_readiness = ExternalReadiness(
             state=ReadinessState.REJECTED,
@@ -757,27 +752,39 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         response = client.get("/")
         self.assertNotIn('data-status="unavailable"', response.text)
         self.assertNotIn('data-status="rejected"', response.text)
-        self.assertGreaterEqual(response.text.count('data-status="unknown"'), 2)
+        self.assertEqual(response.text.count('data-status="disconnected"'), 1)
         self.assertIn('data-status="unverified"', response.text)
+        self.assertGreaterEqual(response.text.count('data-status="unknown"'), 1)
         self.assertIn("unreachable or unauthenticated", response.text)
         self.assertIn("configured API key", response.text)
         self.assertNotIn("upstream-secret", response.text)
         self.assertNotIn("SELECT *", response.text)
 
+    def test_stale_gateway_status_is_disconnected(self):
+        client, _ = self.harness.login()
+        self.harness.accounts.gateway = GatewayStatus(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+            accounts=(ACCOUNT_ID,),
+            checked_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+        )
+
+        response = client.get("/")
+
+        self.assertIn('data-status="disconnected"', response.text)
+        self.assertIn("Gateway status is stale", response.text)
+
     def test_readiness_checking_fragment_updates_to_terminal_display_states(self):
         client, _ = self.harness.login()
-        self.harness.accounts.begin_readiness_refresh()
+        self.harness.accounts.begin_zehnlabs_refresh()
 
         checking = client.get("/")
 
         self.assertIn('data-checking="true"', checking.text)
-        self.assertEqual(checking.text.count('data-status="checking"'), 2)
+        self.assertEqual(checking.text.count('data-status="checking"'), 1)
+        self.assertIn('data-poll-interval="60000"', checking.text)
         self.assertIn("/static/fragment_poll.js?v=", checking.text)
 
-        self.harness.accounts.gateway_readiness = ExternalReadiness(
-            state=ReadinessState.READY,
-            message="IBKR Gateway connectivity and authentication are verified.",
-        )
         self.harness.accounts.zehnlabs_readiness = ExternalReadiness(
             state=ReadinessState.UNAVAILABLE,
             message="Zehnlabs connectivity could not be verified.",
@@ -983,7 +990,6 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         before_work = [row.model_dump() for row in self.harness.state.list_work_items(limit=200)]
         before_runs = [row.model_dump() for row in self.harness.state.list_runs(limit=200)]
         before_broker_calls = self.harness.executor.broker_calls
-        before_discovery_calls = self.harness.accounts.discovery_calls
 
         paths = (
             "/",
@@ -1020,12 +1026,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(self.harness.state.get_notification_settings(), before_notifications)
         self.assertEqual(self.harness.executor.broker_calls, before_broker_calls)
-        self.assertEqual(self.harness.accounts.discovery_calls, before_discovery_calls)
 
-    def test_edit_opens_locally_without_account_discovery(self):
+    def test_edit_opens_locally_without_gateway_discovery(self):
         client, _ = self.harness.login()
-        discovery_calls_after_login = self.harness.accounts.discovery_calls
-        self.harness.accounts.discovery_error = RuntimeError("synthetic outage")
+        self.harness.accounts.catalog_error = ReadinessError("synthetic outage")
 
         edit = client.get(f"/accounts/{ACCOUNT_ID}/edit")
 
@@ -1033,9 +1037,6 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn('<button type="submit">Save</button>', edit.text)
         self.assertIn("Strategy One", edit.text)
         self.assertNotIn(f"/accounts/{ACCOUNT_ID}/preview", edit.text)
-        self.assertEqual(
-            self.harness.accounts.discovery_calls, discovery_calls_after_login
-        )
 
     def test_edit_can_change_to_another_available_strategy(self):
         client, csrf_token = self.harness.login()
@@ -1054,7 +1055,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
 
         self.assertIn('value="strategy-two"', edit.text)
-        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 1)
+        # One catalog read after login and one from the Edit view.
+        self.assertEqual(self.harness.accounts.catalog_refresh_calls, 2)
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(
             self.harness.state.list_accounts("paper")[0].strategy_name,
@@ -2542,7 +2544,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         try:
             client, _ = fresh.login()
-            discovery_calls = fresh.accounts.discovery_calls
+            catalog_calls = fresh.accounts.catalog_refresh_calls
             overview = client.get("/")
 
             self.assertIn('<a class="button" href="/accounts">Add accounts</a>', overview.text)
@@ -2550,7 +2552,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
 
             self.assertEqual(accounts.status_code, 200)
             self.assertIn('href="/accounts/add">Add</a>', accounts.text)
-            self.assertEqual(fresh.accounts.discovery_calls, discovery_calls)
+            self.assertEqual(fresh.accounts.catalog_refresh_calls, catalog_calls)
         finally:
             fresh.close()
 

@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app_config import AppConfig
 from app.market_clock import MarketClock
+from app.readiness import GatewayStatus, ReadinessState
 from app.services.gateway_check_service import (
     GatewayCheckKind,
     GatewayCheckService,
@@ -25,6 +25,28 @@ BODY = (
     "Connection to your brokerage has been disrupted. Please log off from "
     "your brokerage account on all other devices and restart the IBKR gateway."
 )
+READY_MESSAGE = "IBKR Gateway connectivity and authentication are verified."
+DOWN_MESSAGE = "IBKR Gateway is unreachable or unauthenticated."
+# A fixed sample instant inside every test's check window, so freshness does not
+# depend on the wall clock the suite runs at.
+CHECKED_AT = datetime(2026, 12, 10, 13, 0, tzinfo=timezone.utc)
+MAX_AGE_SECONDS = 24 * 60 * 60
+
+
+def gateway_status(
+    *,
+    state: ReadinessState = ReadinessState.READY,
+    message: str = READY_MESSAGE,
+    checked_at: datetime | None = None,
+    accounts: tuple[str, ...] = ("U100001",),
+) -> GatewayStatus:
+    return GatewayStatus(
+        state=state,
+        message=message,
+        accounts=accounts,
+        checked_at=checked_at or CHECKED_AT,
+    )
+
 
 
 def at(*parts: int) -> datetime:
@@ -33,8 +55,21 @@ def at(*parts: int) -> datetime:
     return datetime(*parts, tzinfo=ET)
 
 
+class MutableClock:
+    """An Eastern clock a test can advance between checks."""
+
+    def __init__(self, moment: datetime):
+        self.moment = moment
+
+    def __call__(self) -> datetime:
+        return self.moment
+
+    def advance(self, seconds: float) -> None:
+        self.moment += timedelta(seconds=seconds)
+
+
 def clock_at(moment: datetime) -> MarketClock:
-    return MarketClock("09:35", now=lambda: moment)
+    return MarketClock("09:35", now=MutableClock(moment))
 
 
 class RecordingSender:
@@ -45,24 +80,22 @@ class RecordingSender:
         self.messages.append(message)
 
 
-class ScriptedProbe:
-    """A Gateway probe that fails a fixed number of times before succeeding."""
+class ScriptedGateway:
+    """A GatewayStatusSource returning queued results, one per read."""
 
-    def __init__(self, *, failures: int = 0, accounts: bool = True, delay: float = 0.0):
-        self.failures = failures
+    def __init__(self, *statuses: GatewayStatus, accounts: bool = True):
+        self.statuses = list(statuses) or [gateway_status()]
         self.accounts = accounts
-        self.delay = delay
-        self.calls = 0
+        self.max_age_seconds = 180.0
+        self.reads = 0
 
     def has_enabled_accounts(self) -> bool:
         return self.accounts
 
-    async def check_gateway_connectivity(self) -> None:
-        self.calls += 1
-        if self.delay:
-            await asyncio.sleep(self.delay)
-        if self.calls <= self.failures:
-            raise RuntimeError("gateway down")
+    def gateway_status(self) -> GatewayStatus:
+        index = min(self.reads, len(self.statuses) - 1)
+        self.reads += 1
+        return self.statuses[index]
 
 
 class _NoWork:
@@ -80,7 +113,7 @@ class ScheduleTests(unittest.TestCase):
         service = GatewayCheckService(
             config=AppConfig(scheduler=scheduler) if scheduler else AppConfig(),
             clock=clock_at(moment),
-            probe=ScriptedProbe(),
+            probe=ScriptedGateway(),
             sender=RecordingSender(),
         )
         return service.next_run(kind)
@@ -195,7 +228,7 @@ class ScheduleTests(unittest.TestCase):
         service = GatewayCheckService(
             config=AppConfig(),
             clock=clock_at(at(2026, 12, 10, 8, 0)),
-            probe=ScriptedProbe(),
+            probe=ScriptedGateway(),
             sender=RecordingSender(),
         )
         jobs = service.jobs()
@@ -207,117 +240,184 @@ class ScheduleTests(unittest.TestCase):
 
 
 class CheckRunTests(unittest.IsolatedAsyncioTestCase):
-    """What one check does: probe, retry once, then notify."""
+    """What one check does: read the cache, confirm once, then notify."""
 
-    def service(self, probe, moment=None, **scheduler) -> GatewayCheckService:
+    def service(self, gateway, moment=None, **scheduler) -> GatewayCheckService:
         self.sender = RecordingSender()
+        self.clock = MutableClock(moment or at(2026, 12, 10, 8, 30))
         return GatewayCheckService(
             config=AppConfig(scheduler=scheduler) if scheduler else AppConfig(),
-            clock=clock_at(moment or at(2026, 12, 10, 8, 30)),
-            probe=probe,
+            clock=MarketClock("09:35", now=self.clock),
+            probe=gateway,
             sender=self.sender,
             logger=logging.getLogger("test_gateway_check"),
-            attempt_timeout_seconds=0.05,
-            retry_delay_seconds=0,
+            confirmation_delay_seconds=70,
+            max_age_seconds=MAX_AGE_SECONDS,
         )
 
     async def test_missed_check_runs_once_at_startup(self):
-        probe = ScriptedProbe()
-        service = self.service(probe, moment=at(2026, 12, 10, 8, 45))
+        gateway = ScriptedGateway()
+        service = self.service(gateway, moment=at(2026, 12, 10, 8, 45))
         self.assertEqual(
             service.next_run(GatewayCheckKind.BEFORE_OPEN).astimezone(ET),
             at(2026, 12, 10, 8, 45),
         )
         await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 1)
+        self.assertEqual(gateway.reads, 1)
         self.assertEqual(
             service.next_run(GatewayCheckKind.BEFORE_OPEN).astimezone(ET),
             at(2026, 12, 11, 8, 30),
         )
 
     async def test_missed_check_after_the_boundary_waits_for_the_next_session(self):
-        service = self.service(ScriptedProbe(), moment=at(2026, 12, 10, 16, 30))
+        service = self.service(ScriptedGateway(), moment=at(2026, 12, 10, 16, 30))
         self.assertEqual(
             service.next_run(GatewayCheckKind.BEFORE_CLOSE).astimezone(ET),
             at(2026, 12, 11, 15, 0),
         )
 
     async def test_check_that_fires_outside_its_window_is_dropped(self):
-        probe = ScriptedProbe(failures=2)
-        service = self.service(probe, moment=at(2026, 12, 10, 17, 30))
+        gateway = ScriptedGateway()
+        service = self.service(gateway, moment=at(2026, 12, 10, 17, 30))
         with self.assertLogs("test_gateway_check", level="WARNING") as captured:
             await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 0)
+        self.assertEqual(gateway.reads, 0)
         self.assertEqual(self.sender.messages, [])
         self.assertIn("outside its window", "\n".join(captured.output))
 
     async def test_late_check_inside_its_window_still_runs(self):
-        probe = ScriptedProbe()
-        service = self.service(probe, moment=at(2026, 12, 10, 9, 0))
+        gateway = ScriptedGateway()
+        service = self.service(gateway, moment=at(2026, 12, 10, 9, 0))
         await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 1)
+        self.assertEqual(gateway.reads, 1)
 
     async def test_close_check_runs_inside_its_own_window(self):
-        probe = ScriptedProbe()
-        service = self.service(probe, moment=at(2026, 12, 10, 15, 0))
+        gateway = ScriptedGateway()
+        service = self.service(gateway, moment=at(2026, 12, 10, 15, 0))
         await service.run(GatewayCheckKind.BEFORE_CLOSE)
-        self.assertEqual(probe.calls, 1)
+        self.assertEqual(gateway.reads, 1)
 
     async def test_skipped_check_does_not_repeat_in_the_same_window(self):
-        probe = ScriptedProbe(accounts=False)
-        service = self.service(probe, moment=at(2026, 12, 10, 8, 45))
+        gateway = ScriptedGateway(accounts=False)
+        service = self.service(gateway, moment=at(2026, 12, 10, 8, 45))
         await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 0)
+        self.assertEqual(gateway.reads, 0)
         self.assertEqual(
             service.next_run(GatewayCheckKind.BEFORE_OPEN).astimezone(ET),
             at(2026, 12, 11, 8, 30),
         )
 
     async def test_passing_check_is_silent(self):
-        probe = ScriptedProbe()
-        service = self.service(probe)
+        gateway = ScriptedGateway()
+        service = self.service(gateway)
         with self.assertLogs("test_gateway_check", level="INFO") as captured:
             await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 1)
+        self.assertEqual(gateway.reads, 1)
         self.assertEqual(self.sender.messages, [])
         self.assertIn("gateway check passed (before_open)", "\n".join(captured.output))
 
-    async def test_transient_failure_is_retried_without_notifying(self):
-        probe = ScriptedProbe(failures=1)
-        service = self.service(probe)
+    async def test_a_failed_sample_is_confirmed_before_notifying(self):
+        gateway = ScriptedGateway(
+            gateway_status(state=ReadinessState.UNAVAILABLE, message=DOWN_MESSAGE),
+            gateway_status(),
+        )
+        service = self.service(gateway)
+
         await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 2)
+
+        self.assertEqual(gateway.reads, 1)
+        self.assertEqual(self.sender.messages, [])
+        self.assertEqual(
+            service.next_run(GatewayCheckKind.BEFORE_OPEN).astimezone(ET),
+            at(2026, 12, 10, 8, 31, 10),
+        )
+        # A later re-placement (another check finishing) must not push it back.
+        self.clock.advance(30)
+        self.assertEqual(
+            service.next_run(GatewayCheckKind.BEFORE_OPEN).astimezone(ET),
+            at(2026, 12, 10, 8, 31, 10),
+        )
+
+        self.clock.advance(40)
+        await service.run(GatewayCheckKind.BEFORE_OPEN)
+
+        self.assertEqual(gateway.reads, 2)
         self.assertEqual(self.sender.messages, [])
 
-    async def test_failed_check_notifies_once_with_the_operator_message(self):
-        probe = ScriptedProbe(failures=2)
-        service = self.service(probe)
+    async def test_two_failed_samples_notify_once_with_the_operator_message(self):
+        down = gateway_status(state=ReadinessState.UNAVAILABLE, message=DOWN_MESSAGE)
+        gateway = ScriptedGateway(down, down)
+        service = self.service(gateway)
+
         await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 2)
+        self.clock.advance(70)
+        await service.run(GatewayCheckKind.BEFORE_OPEN)
+
+        self.assertEqual(gateway.reads, 2)
         self.assertEqual(len(self.sender.messages), 1)
         message = self.sender.messages[0]
         self.assertEqual(message.body, BODY)
         self.assertEqual(message.title, "\u26a0\ufe0f Brokerage connection disrupted")
         self.assertEqual(message.tags, ["warning"])
+        self.assertEqual(
+            service.next_run(GatewayCheckKind.BEFORE_OPEN).astimezone(ET),
+            at(2026, 12, 11, 8, 30),
+        )
 
-    async def test_unresponsive_gateway_counts_as_a_failure(self):
-        probe = ScriptedProbe(failures=2, delay=1.0)
-        service = self.service(probe)
-        await service.run(GatewayCheckKind.BEFORE_OPEN)
+    async def test_a_confirmation_that_would_cross_the_boundary_notifies_now(self):
+        down = gateway_status(state=ReadinessState.UNAVAILABLE, message=DOWN_MESSAGE)
+        gateway = ScriptedGateway(down)
+        service = self.service(gateway, moment=at(2026, 12, 10, 15, 59, 30))
+
+        await service.run(GatewayCheckKind.BEFORE_CLOSE)
+
+        self.assertEqual(gateway.reads, 1)
         self.assertEqual(len(self.sender.messages), 1)
 
-    async def test_no_enabled_accounts_skips_the_probe(self):
-        probe = ScriptedProbe(failures=2, accounts=False)
-        service = self.service(probe)
+    async def test_a_pending_confirmation_from_another_session_is_dropped(self):
+        down = gateway_status(state=ReadinessState.UNAVAILABLE, message=DOWN_MESSAGE)
+        gateway = ScriptedGateway(down)
+        service = self.service(gateway, moment=at(2026, 12, 10, 8, 30))
+
         await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 0)
+        self.assertIn(GatewayCheckKind.BEFORE_OPEN, service._pending)
+
+        # A suspend across days must not replay yesterday's confirmation.
+        self.clock.moment = at(2026, 12, 11, 3, 0)
+
+        self.assertEqual(
+            service.next_run(GatewayCheckKind.BEFORE_OPEN).astimezone(ET),
+            at(2026, 12, 11, 8, 30),
+        )
+        self.assertNotIn(GatewayCheckKind.BEFORE_OPEN, service._pending)
+
+    async def test_stale_ready_cache_counts_as_unverified(self):
+        stale = gateway_status(
+            checked_at=datetime(2026, 12, 8, 13, 0, tzinfo=timezone.utc)
+        )
+        gateway = ScriptedGateway(stale)
+        service = self.service(gateway)
+
+        await service.run(GatewayCheckKind.BEFORE_OPEN)
+        self.assertEqual(self.sender.messages, [])
+        self.clock.advance(70)
+        await service.run(GatewayCheckKind.BEFORE_OPEN)
+
+        self.assertEqual(gateway.reads, 2)
+        self.assertEqual(len(self.sender.messages), 1)
+
+    async def test_no_enabled_accounts_skips_the_cache(self):
+        gateway = ScriptedGateway(accounts=False)
+        service = self.service(gateway)
+        await service.run(GatewayCheckKind.BEFORE_OPEN)
+        self.assertEqual(gateway.reads, 0)
         self.assertEqual(self.sender.messages, [])
 
-    async def test_disabled_check_skips_the_probe(self):
-        probe = ScriptedProbe(failures=2)
-        service = self.service(probe, gateway_check_enabled=False)
+    async def test_disabled_check_skips_the_cache(self):
+        gateway = ScriptedGateway()
+        service = self.service(gateway, gateway_check_enabled=False)
         await service.run(GatewayCheckKind.BEFORE_OPEN)
-        self.assertEqual(probe.calls, 0)
+        self.assertEqual(gateway.reads, 0)
         self.assertEqual(self.sender.messages, [])
 
 

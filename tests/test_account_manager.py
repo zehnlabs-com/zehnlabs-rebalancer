@@ -3,18 +3,19 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from app_config import AppConfig
-from ibkr_connector import AccountDiscoveryError, AccountDiscoveryResult
 from rebalance_calculator import RawAllocation
 
 from app.accounts import AccountConfig, AccountRegistry, parse_accounts_yaml
 from app.allocations import AllocationsAuthenticationError, StrategyCatalogEntry
+from app.readiness import GatewayStatus
 from app.services.account_manager import (
     AccountManager,
-    DiscoveryResult,
     ReadinessState,
 )
 from app.settings import RuntimeSettings
@@ -85,6 +86,34 @@ class AvailableCatalogClient(SuccessfulCatalogClient):
         return (StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),)
 
 
+class FakeGateway:
+    """A GatewayStatusSource whose cached result a test can change."""
+
+    def __init__(self, accounts=()):
+        self.max_age_seconds = 180.0
+        self.status_value = GatewayStatus(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+            accounts=tuple(accounts),
+            checked_at=datetime.now(timezone.utc),
+        )
+
+    def status(self):
+        return self.status_value
+
+    def set(self, *, state, message, accounts=None, checked_at: Any = "keep"):
+        self.status_value = GatewayStatus(
+            state=state,
+            message=message,
+            accounts=(
+                self.status_value.accounts if accounts is None else tuple(accounts)
+            ),
+            checked_at=(
+                self.status_value.checked_at if checked_at == "keep" else checked_at
+            ),
+        )
+
+
 class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -93,6 +122,7 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
         self.state.initialize()
         self.registry = AccountRegistry()
         self.subscriber = FakeSubscriber()
+        self.gateway = FakeGateway(("U100001", "U100002", "U200002"))
         self.manager = AccountManager(
             config=AppConfig(),
             settings=RuntimeSettings(
@@ -102,14 +132,11 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
             state=self.state,
             registry=self.registry,
             subscriber=self.subscriber,
+            gateway=self.gateway,
         )
         FakeAllocationsClient.calls = []
         FakeAllocationsClient.fail = False
-        self.manager._login_discovery = DiscoveryResult(
-            accounts=("U100001", "U100002", "U200002"),
-            strategies=(),
-            replacement_sets=(),
-        )
+        self.manager._catalog_fetched = True
 
     async def asyncTearDown(self):
         await self.manager.stop()
@@ -287,6 +314,7 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
             state=self.state,
             registry=self.registry,
             subscriber=subscriber,
+            gateway=FakeGateway(("U100001",)),
         )
         account = AccountConfig(
             account_id="U100001", type="paper", strategy_name="strategy-one"
@@ -306,194 +334,167 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.accounts, (account,))
         self.assertEqual(self.state.list_accounts("paper"), [account])
 
-    async def test_login_discovery_sets_specific_safe_readiness_failures(self):
-        async def gateway_failure(**_kwargs):
-            raise AccountDiscoveryError("secret gateway response")
-
-        with (
-            patch(
-                "app.services.account_manager.discover_managed_accounts",
-                gateway_failure,
-            ),
-            patch(
-                "app.services.account_manager.AllocationsClient",
-                SuccessfulCatalogClient,
-            ),
+    async def test_zehnlabs_refresh_sets_specific_safe_failure(self):
+        with patch(
+            "app.services.account_manager.AllocationsClient",
+            RejectedCatalogClient,
         ):
-            self.manager.begin_readiness_refresh()
-            await self.manager.refresh_readiness()
-        self.assertEqual(
-            self.manager.gateway_readiness.state, ReadinessState.UNAVAILABLE
-        )
-        self.assertNotIn(
-            "secret gateway response", self.manager.gateway_readiness.message
-        )
-        self.assertIsNone(self.manager.login_discovery())
+            self.assertTrue(self.manager.begin_zehnlabs_refresh())
+            await self.manager.refresh_zehnlabs_readiness()
 
-        async def gateway_ready(**_kwargs):
-            return AccountDiscoveryResult(accounts=("U100001",))
-
-        with (
-            patch(
-                "app.services.account_manager.discover_managed_accounts",
-                gateway_ready,
-            ),
-            patch(
-                "app.services.account_manager.AllocationsClient",
-                RejectedCatalogClient,
-            ),
-        ):
-            self.manager.begin_readiness_refresh()
-            await self.manager.refresh_readiness()
-        self.assertEqual(self.manager.gateway_readiness.state, ReadinessState.READY)
         self.assertEqual(self.manager.zehnlabs_readiness.state, ReadinessState.REJECTED)
         self.assertNotIn(
             "secret rejected response", self.manager.zehnlabs_readiness.message
         )
-        self.assertIsNone(self.manager.login_discovery())
+        self.assertEqual(self.manager.gateway_status().state, ReadinessState.READY)
 
-    async def test_readiness_refresh_checks_zehnlabs_when_gateway_is_unavailable(self):
-        async def gateway_failure(**_kwargs):
-            raise AccountDiscoveryError("secret gateway response")
-
-        with (
-            patch(
-                "app.services.account_manager.discover_managed_accounts",
-                gateway_failure,
-            ),
-            patch(
-                "app.services.account_manager.AllocationsClient",
-                SuccessfulCatalogClient,
-            ),
+    async def test_gateway_outage_keeps_last_known_accounts_for_add(self):
+        with patch(
+            "app.services.account_manager.AllocationsClient",
+            AvailableCatalogClient,
         ):
-            self.manager.begin_readiness_refresh()
-            await self.manager.refresh_readiness()
-
-        self.assertEqual(
-            self.manager.gateway_readiness.state, ReadinessState.UNAVAILABLE
+            await self.manager.refresh_zehnlabs_readiness()
+        self.gateway.set(
+            state=ReadinessState.UNAVAILABLE,
+            message="IBKR Gateway is unreachable or unauthenticated.",
         )
-        self.assertEqual(self.manager.zehnlabs_readiness.state, ReadinessState.READY)
+
         availability = self.manager.account_add_availability()
+
+        self.assertTrue(availability.enabled)
+        self.assertEqual(
+            availability.message,
+            "Accounts discovered through the Gateway are available to add.",
+        )
+
+    async def test_add_is_unavailable_without_a_successful_gateway_probe(self):
+        self.gateway.set(
+            state=ReadinessState.UNAVAILABLE,
+            message="IBKR Gateway is unreachable or unauthenticated.",
+            accounts=(),
+        )
+
+        availability = self.manager.account_add_availability()
+
+        self.assertFalse(availability.enabled)
+        self.assertEqual(
+            availability.message,
+            "Account discovery is unavailable. The service will retry automatically.",
+        )
+
+    async def test_add_waits_for_the_first_gateway_probe(self):
+        self.gateway.set(
+            state=ReadinessState.UNVERIFIED,
+            message="Gateway connectivity and authentication have not been verified.",
+            accounts=(),
+            checked_at=None,
+        )
+
+        availability = self.manager.account_add_availability()
+
         self.assertFalse(availability.enabled)
         self.assertFalse(availability.checking)
+        self.assertEqual(
+            availability.message, "Waiting for IBKR Gateway account discovery."
+        )
+
+    async def test_zehnlabs_refresh_runs_when_gateway_is_unavailable(self):
+        self.gateway.set(
+            state=ReadinessState.UNAVAILABLE,
+            message="IBKR Gateway is unreachable or unauthenticated.",
+        )
+        with patch(
+            "app.services.account_manager.AllocationsClient",
+            SuccessfulCatalogClient,
+        ):
+            self.manager.begin_zehnlabs_refresh()
+            await self.manager.refresh_zehnlabs_readiness()
+
+        self.assertEqual(self.manager.zehnlabs_readiness.state, ReadinessState.READY)
+        self.assertEqual(
+            self.manager.gateway_status().state, ReadinessState.UNAVAILABLE
+        )
 
     async def test_readiness_discovery_drives_add_availability(self):
         account = AccountConfig(
             account_id="U100001", type="paper", strategy_name="strategy-one"
         )
         self.state.replace_accounts("paper", [account])
-
-        async def gateway_ready(**_kwargs):
-            return AccountDiscoveryResult(accounts=(account.account_id,))
-
-        with (
-            patch(
-                "app.services.account_manager.discover_managed_accounts",
-                gateway_ready,
-            ),
-            patch(
-                "app.services.account_manager.AllocationsClient",
-                AvailableCatalogClient,
-            ),
+        self.gateway.set(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+            accounts=(account.account_id,),
+        )
+        with patch(
+            "app.services.account_manager.AllocationsClient",
+            AvailableCatalogClient,
         ):
-            self.manager.begin_readiness_refresh()
-            await self.manager.refresh_readiness()
+            self.assertTrue(self.manager.begin_zehnlabs_refresh())
+            await self.manager.refresh_zehnlabs_readiness()
 
         self.assertFalse(self.manager.account_add_availability().enabled)
         self.state.replace_accounts("paper", [])
         self.assertTrue(self.manager.account_add_availability().enabled)
 
-        async def no_gateway_accounts(**_kwargs):
-            return AccountDiscoveryResult(accounts=())
-
-        with (
-            patch(
-                "app.services.account_manager.discover_managed_accounts",
-                no_gateway_accounts,
-            ),
-            patch(
-                "app.services.account_manager.AllocationsClient",
-                AvailableCatalogClient,
-            ),
-        ):
-            self.manager.begin_readiness_refresh()
-            await self.manager.refresh_readiness()
-
+        self.gateway.set(
+            state=ReadinessState.READY,
+            message="IBKR Gateway connectivity and authentication are verified.",
+            accounts=(),
+        )
         self.assertFalse(self.manager.account_add_availability().enabled)
 
-    async def test_overlapping_login_refresh_reuses_in_flight_discovery(self):
-        self.assertTrue(self.manager.begin_readiness_refresh())
+    async def test_no_strategies_keeps_add_unavailable(self):
+        with patch(
+            "app.services.account_manager.AllocationsClient",
+            SuccessfulCatalogClient,
+        ):
+            await self.manager.refresh_zehnlabs_readiness()
 
-        self.assertEqual(self.manager.gateway_readiness.state, ReadinessState.CHECKING)
-        self.assertEqual(self.manager.zehnlabs_readiness.state, ReadinessState.CHECKING)
         availability = self.manager.account_add_availability()
+
+        self.assertFalse(availability.enabled)
+        self.assertEqual(availability.message, "No Strategies are available to assign.")
+
+    async def test_overlapping_zehnlabs_refresh_is_shared(self):
+        self.assertTrue(self.manager.begin_zehnlabs_refresh())
+
+        self.assertEqual(self.manager.zehnlabs_readiness.state, ReadinessState.CHECKING)
+        self.assertEqual(self.manager.gateway_status().state, ReadinessState.READY)
+        self.assertFalse(self.manager.begin_zehnlabs_refresh())
+
+    async def test_first_catalog_read_shows_checking(self):
+        self.manager._catalog_fetched = False
+        self.assertTrue(self.manager.begin_zehnlabs_refresh())
+
+        availability = self.manager.account_add_availability()
+
         self.assertFalse(availability.enabled)
         self.assertTrue(availability.checking)
-        self.assertFalse(self.manager.begin_readiness_refresh())
+        self.assertEqual(availability.message, "Checking for accounts to add.")
 
-    async def test_readiness_checks_run_concurrently(self):
-        gateway_started = asyncio.Event()
-        catalog_started = asyncio.Event()
-        release_gateway = asyncio.Event()
-
-        async def waiting_gateway(**_kwargs):
-            gateway_started.set()
-            await release_gateway.wait()
-            return AccountDiscoveryResult(accounts=("U100001",))
-
-        class ConcurrentCatalogClient(SuccessfulCatalogClient):
+    async def test_unexpected_zehnlabs_failure_is_terminal_and_safe(self):
+        class ExplodingCatalogClient(SuccessfulCatalogClient):
             async def fetch_catalog(self):
-                catalog_started.set()
-                return ()
+                raise RuntimeError("secret zehnlabs response")
 
-        with (
-            patch(
-                "app.services.account_manager.discover_managed_accounts",
-                waiting_gateway,
-            ),
-            patch(
-                "app.services.account_manager.AllocationsClient",
-                ConcurrentCatalogClient,
-            ),
+        with patch(
+            "app.services.account_manager.AllocationsClient",
+            ExplodingCatalogClient,
         ):
-            self.manager.begin_readiness_refresh()
-            refresh = asyncio.create_task(self.manager.refresh_readiness())
-            await gateway_started.wait()
-            try:
-                await asyncio.wait_for(catalog_started.wait(), timeout=0.5)
-            finally:
-                release_gateway.set()
-                await refresh
-
-        self.assertEqual(self.manager.gateway_readiness.state, ReadinessState.READY)
-        self.assertEqual(self.manager.zehnlabs_readiness.state, ReadinessState.READY)
-
-    async def test_unexpected_readiness_failure_becomes_terminal_and_safe(self):
-        async def unexpected_gateway_failure(**_kwargs):
-            raise RuntimeError("secret gateway response")
-
-        with (
-            patch(
-                "app.services.account_manager.discover_managed_accounts",
-                unexpected_gateway_failure,
-            ),
-            patch(
-                "app.services.account_manager.AllocationsClient",
-                SuccessfulCatalogClient,
-            ),
-        ):
-            self.manager.begin_readiness_refresh()
-            await self.manager.refresh_readiness()
+            self.manager.begin_zehnlabs_refresh()
+            await self.manager.refresh_zehnlabs_readiness()
 
         self.assertEqual(
-            self.manager.gateway_readiness.state, ReadinessState.UNAVAILABLE
+            self.manager.zehnlabs_readiness.state, ReadinessState.UNAVAILABLE
         )
         self.assertEqual(
-            self.manager.gateway_readiness.message,
-            "Gateway readiness could not be determined.",
+            self.manager.zehnlabs_readiness.message,
+            "Zehnlabs readiness could not be determined.",
         )
-        self.assertNotIn("secret gateway response", self.manager.gateway_readiness.message)
-        self.assertEqual(self.manager.zehnlabs_readiness.state, ReadinessState.READY)
+        self.assertNotIn(
+            "secret zehnlabs response", self.manager.zehnlabs_readiness.message
+        )
+        self.assertEqual(self.manager.gateway_status().state, ReadinessState.READY)
 
     @patch("app.services.account_manager.AllocationsClient", FakeAllocationsClient)
     async def test_yaml_import_is_atomic_all_modes_and_export_has_no_secrets(self):
@@ -552,11 +553,7 @@ class AccountManagerTests(unittest.IsolatedAsyncioTestCase):
             state=self.state,
             registry=self.registry,
             subscriber=subscriber,
-        )
-        self.manager._login_discovery = DiscoveryResult(
-            accounts=("U100001", "U100002"),
-            strategies=(),
-            replacement_sets=(),
+            gateway=FakeGateway(("U100001", "U100002")),
         )
         first = AccountConfig(
             account_id="U100001", type="paper", strategy_name="strategy-one"

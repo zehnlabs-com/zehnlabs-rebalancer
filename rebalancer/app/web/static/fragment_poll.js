@@ -1,4 +1,10 @@
 (() => {
+  const nextDelay = (current) => {
+    if (current.dataset.checking === "true") return 1000;
+    const interval = Number(current.dataset.pollInterval || 0);
+    return interval > 0 ? interval : null;
+  };
+
   const poll = async (current) => {
     try {
       const response = await fetch(current.dataset.pollUrl, { credentials: "same-origin" });
@@ -27,15 +33,19 @@
       if (restoreFocus && !focused.isConnected && document.activeElement === document.body) {
         document.getElementById(focused.id)?.focus({ preventScroll: true });
       }
-      if (current.dataset.checking === "true") {
-        window.setTimeout(() => poll(current), 1000);
+      const delay = nextDelay(current);
+      if (delay !== null) {
+        window.setTimeout(() => poll(current), delay);
       }
     } catch (_error) {
       window.setTimeout(() => poll(current), 2000);
     }
   };
 
-  document
-    .querySelectorAll('[data-poll-url][data-checking="true"]')
-    .forEach((current) => window.setTimeout(() => poll(current), 1000));
+  document.querySelectorAll("[data-poll-url]").forEach((current) => {
+    const delay = nextDelay(current);
+    if (delay !== null) {
+      window.setTimeout(() => poll(current), delay);
+    }
+  });
 })();

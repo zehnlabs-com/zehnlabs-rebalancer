@@ -4,19 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from enum import StrEnum
 from typing import Optional, Protocol, Sequence
 
 from app_config import AppConfig
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from rebalance_calculator import (
     REPLACEMENT_SETS,
     Targets,
     apply_replacements,
     validate_and_scale,
 )
-
-from ibkr_connector import AccountDiscoveryError, discover_managed_accounts
 
 from ..accounts import (
     AccountConfig,
@@ -32,6 +29,13 @@ from ..allocations import (
     StrategyCatalogEntry,
 )
 from ..presentation import format_strategy_name
+from ..readiness import (
+    ExternalReadiness,
+    GatewayStatus,
+    GatewayStatusSource,
+    ReadinessError,
+    ReadinessState,
+)
 from ..settings import RuntimeSettings
 from ..state.sqlite import SQLiteState
 
@@ -83,27 +87,6 @@ class SubscriberStatus(BaseModel):
     degraded_error: Optional[str] = None
 
 
-class ReadinessState(StrEnum):
-    CHECKING = "checking"
-    MISSING = "missing"
-    UNVERIFIED = "unverified"
-    READY = "ready"
-    UNAVAILABLE = "unavailable"
-    REJECTED = "rejected"
-    DEGRADED = "degraded"
-
-
-class ExternalReadiness(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    state: ReadinessState
-    message: str
-
-
-class ReadinessError(ValueError):
-    """Safe operational readiness error suitable for dashboard rendering."""
-
-
 class SignalSubscriber(Protocol):
     async def reconcile(
         self, strategies: dict[str, list[AccountConfig]]
@@ -123,6 +106,7 @@ class AccountManager:
         state: SQLiteState,
         registry: AccountRegistry,
         subscriber: SignalSubscriber,
+        gateway: GatewayStatusSource,
         logger: Optional[logging.Logger] = None,
     ):
         self.config = config
@@ -130,15 +114,15 @@ class AccountManager:
         self.state = state
         self.registry = registry
         self.subscriber = subscriber
+        self.gateway = gateway
         self.logger = logger or logging.getLogger(__name__)
         self.degraded_error: Optional[str] = None
         self._reconcile_task: Optional[asyncio.Task[None]] = None
         self._reconcile_generation = 0
         self._reconcile_waiters: list[tuple[int, asyncio.Future[bool]]] = []
         self._stopping = False
-        self._login_discovery: Optional[DiscoveryResult] = None
         self._strategy_catalog: tuple[StrategyCatalogEntry, ...] = ()
-        self.gateway_readiness = self._initial_gateway_readiness()
+        self._catalog_fetched = False
         self.zehnlabs_readiness = self._initial_zehnlabs_readiness()
 
     def load_committed(self) -> None:
@@ -163,104 +147,41 @@ class AccountManager:
                 waiter.set_result(False)
         self._reconcile_waiters.clear()
 
-    async def refresh_readiness(self) -> None:
-        account_ids, strategies = await asyncio.gather(
-            self._refresh_gateway_readiness(),
-            self._refresh_zehnlabs_readiness(),
-        )
-        if account_ids is not None and strategies is not None:
-            self._login_discovery = DiscoveryResult(
-                accounts=account_ids,
-                strategies=strategies,
-                replacement_sets=self.replacement_sets(),
-            )
-
     def has_enabled_accounts(self) -> bool:
         """Whether any enabled Account of the current mode needs the Gateway."""
 
         return bool(self.registry.accounts)
 
-    async def _refresh_gateway_readiness(self) -> Optional[tuple[str, ...]]:
-        try:
-            return await self.check_gateway_connectivity()
-        except ReadinessError:
-            return None
-        except Exception:
-            self.gateway_readiness = ExternalReadiness(
-                state=ReadinessState.UNAVAILABLE,
-                message="Gateway readiness could not be determined.",
-            )
-            self.logger.warning("Gateway readiness refresh failed unexpectedly.")
-            return None
+    def gateway_status(self) -> GatewayStatus:
+        return self.gateway.status()
 
-    async def _refresh_zehnlabs_readiness(
-        self,
-    ) -> Optional[tuple[StrategyCatalogEntry, ...]]:
+    @property
+    def gateway_max_age_seconds(self) -> float:
+        return self.gateway.max_age_seconds
+
+    async def refresh_zehnlabs_readiness(self) -> None:
+        """Refresh the Strategy catalog once, for the Add-accounts flow."""
+
         try:
-            return await self.refresh_strategy_catalog()
+            await self.refresh_strategy_catalog()
         except ReadinessError:
-            return None
+            return
         except Exception:
             self.zehnlabs_readiness = ExternalReadiness(
                 state=ReadinessState.UNAVAILABLE,
                 message="Zehnlabs readiness could not be determined.",
             )
             self.logger.warning("Zehnlabs readiness refresh failed unexpectedly.")
-            return None
 
-    def begin_readiness_refresh(self) -> bool:
-        if (
-            self.gateway_readiness.state == ReadinessState.CHECKING
-            or self.zehnlabs_readiness.state == ReadinessState.CHECKING
-        ):
+    def begin_zehnlabs_refresh(self) -> bool:
+        if self.zehnlabs_readiness.state == ReadinessState.CHECKING:
             return False
-        self._login_discovery = None
-        self.gateway_readiness = ExternalReadiness(
-            state=ReadinessState.CHECKING,
-            message="Checking Gateway connectivity and authentication.",
-        )
         self.zehnlabs_readiness = ExternalReadiness(
             state=ReadinessState.CHECKING,
             message="Checking Zehnlabs API-key access.",
         )
         return True
 
-    async def check_gateway_connectivity(self) -> tuple[str, ...]:
-        """Probe Gateway connectivity and authentication.
-
-        One read-only API connection, shared by the dashboard readiness badge and
-        the scheduled pre-open/pre-close check. Raises `ReadinessError` when the
-        Gateway cannot be reached or has not finished authenticating.
-        """
-
-        port = self.settings.ib_port or (
-            self.config.ibkr.ports.live_internal
-            if self.settings.trading_mode == "live"
-            else self.config.ibkr.ports.paper_internal
-        )
-        if not self.settings.ib_host.strip():
-            self.gateway_readiness = ExternalReadiness(
-                state=ReadinessState.MISSING,
-                message="IB_HOST is missing.",
-            )
-            raise ReadinessError(self.gateway_readiness.message)
-        try:
-            accounts = await discover_managed_accounts(
-                host=self.settings.ib_host,
-                port=port,
-                timeout_seconds=self.config.ibkr.connection_timeout_seconds,
-            )
-        except AccountDiscoveryError:
-            self.gateway_readiness = ExternalReadiness(
-                state=ReadinessState.UNAVAILABLE,
-                message="IBKR Gateway is unreachable or unauthenticated.",
-            )
-            raise ReadinessError(self.gateway_readiness.message) from None
-        self.gateway_readiness = ExternalReadiness(
-            state=ReadinessState.READY,
-            message="IBKR Gateway connectivity and authentication are verified.",
-        )
-        return accounts.accounts
 
     async def refresh_strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
         if not self.settings.zehnlabs_api_key.strip():
@@ -293,6 +214,7 @@ class AccountManager:
             message="Zehnlabs API-key access is verified.",
         )
         self._strategy_catalog = tuple(strategies)
+        self._catalog_fetched = True
         return self._strategy_catalog
 
     def strategy_catalog(self) -> tuple[StrategyCatalogEntry, ...]:
@@ -304,39 +226,56 @@ class AccountManager:
             for name, rules in sorted(REPLACEMENT_SETS.items())
         )
 
-    def login_discovery(self) -> Optional[DiscoveryResult]:
-        return self._login_discovery
+    def discovery_result(self) -> Optional[DiscoveryResult]:
+        """The managed Accounts and Strategy catalog available to add.
+
+        Managed Accounts come from the Gateway monitor's latest successful probe;
+        the Strategy catalog comes from the login-triggered read. Both must be
+        present, so a Gateway outage never invents or discards Accounts.
+        """
+
+        accounts = self.gateway_status().accounts
+        if not accounts or not self._catalog_fetched:
+            return None
+        return DiscoveryResult(
+            accounts=accounts,
+            strategies=self._strategy_catalog,
+            replacement_sets=self.replacement_sets(),
+        )
 
     def account_add_availability(self) -> AccountAddAvailability:
-        if self._login_discovery is None:
-            checking = (
-                self.gateway_readiness.state == ReadinessState.CHECKING
-                or self.zehnlabs_readiness.state == ReadinessState.CHECKING
-            )
+        discovery = self.discovery_result()
+        if discovery is None:
+            checking = self.zehnlabs_readiness.state == ReadinessState.CHECKING
+            if checking:
+                message = "Checking for accounts to add."
+            elif self.gateway_status().checked_at is None:
+                message = "Waiting for IBKR Gateway account discovery."
+            else:
+                message = (
+                    "Account discovery is unavailable. The service will retry "
+                    "automatically."
+                )
             return AccountAddAvailability(
                 enabled=False,
                 checking=checking,
-                message=(
-                    "Checking for accounts to add."
-                    if checking
-                    else "Account discovery is unavailable. Log out and back in to retry."
-                ),
+                message=message,
             )
         stored = {
             account.account_id
             for account in self.state.list_accounts(self.settings.trading_mode)
         }
-        if not self._login_discovery.strategies:
+        if not discovery.strategies:
             return AccountAddAvailability(
                 enabled=False,
                 checking=False,
                 message="No Strategies are available to assign.",
             )
-        if set(self._login_discovery.accounts) - stored:
+        if set(discovery.accounts) - stored:
             return AccountAddAvailability(
                 enabled=True,
                 checking=False,
-                message="Accounts discovered at login are available to add.",
+                message="Accounts discovered through the Gateway are available to add.",
             )
         return AccountAddAvailability(
             enabled=False,
@@ -361,11 +300,7 @@ class AccountManager:
             account.account_id: account
             for account in self.state.list_accounts(self.settings.trading_mode)
         }
-        discovered = (
-            set(self._login_discovery.accounts)
-            if self._login_discovery is not None
-            else set()
-        )
+        discovered = set(self.gateway_status().accounts)
         undiscovered = sorted(
             account.account_id
             for account in candidate
@@ -527,17 +462,6 @@ class AccountManager:
             else:
                 pending.append((requested, waiter))
         self._reconcile_waiters = pending
-
-    def _initial_gateway_readiness(self) -> ExternalReadiness:
-        if not self.settings.ib_host.strip():
-            return ExternalReadiness(
-                state=ReadinessState.MISSING,
-                message="IB_HOST is missing.",
-            )
-        return ExternalReadiness(
-            state=ReadinessState.UNVERIFIED,
-            message="Gateway connectivity and authentication have not been verified.",
-        )
 
     def _initial_zehnlabs_readiness(self) -> ExternalReadiness:
         if not self.settings.zehnlabs_api_key.strip():

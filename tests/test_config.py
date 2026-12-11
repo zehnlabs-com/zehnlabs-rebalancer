@@ -43,6 +43,7 @@ class DefaultConfigurationTests(unittest.TestCase):
         self.assertTrue(config.scheduler.gateway_check_enabled)
         self.assertEqual(config.scheduler.gateway_check_minutes_before_open, 60)
         self.assertEqual(config.scheduler.gateway_check_minutes_before_close, 60)
+        self.assertEqual(config.scheduler.gateway_probe_interval_seconds, 60)
         self.assertEqual(config.executor.max_workers, 32)
         self.assertEqual(config.api.rebalance_auth_timeout_seconds, 10)
         self.assertEqual(config.api.allocation_timeout_seconds, 30)
@@ -61,6 +62,10 @@ class DefaultConfigurationTests(unittest.TestCase):
             AppConfig(
                 trading={"post_sell_account_refresh_retry_delay_seconds": -1}
             )
+        with self.assertRaises(ValidationError):
+            AppConfig(scheduler={"gateway_probe_interval_seconds": 10})
+        with self.assertRaises(ValidationError):
+            AppConfig(scheduler={"gateway_probe_interval_seconds": 601})
 
     def test_file_loader_and_global_getter_are_removed(self):
         import app_config

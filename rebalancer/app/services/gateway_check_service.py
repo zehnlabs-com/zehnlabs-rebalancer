@@ -1,18 +1,19 @@
-"""Scheduled IBKR Gateway connection check before each open and close.
+"""Scheduled IBKR Gateway check before each open and close.
 
 A rebalance round can only start if the Gateway is reachable and authenticated.
-The parent process therefore checks it once before the regular open and once
-before the regular close, so a dead, logged-out, or session-taken-over Gateway
-is reported while there is still time to fix it instead of at the next signal.
+The parent process therefore checks the cached probe result once before the
+regular open and once before the regular close, so a dead, logged-out, or
+session-taken-over Gateway is reported while there is still time to fix it
+instead of at the next signal.
 
-The check reuses the dashboard readiness probe: the same single read-only API
-connection proves both connectivity and authentication. It never blocks,
-cancels, or delays trading work.
+The check never opens a connection: ``GatewayMonitor`` owns the one API
+connection and refreshes it every interval. A failed sample is re-checked once
+more before the operator is notified, and a stale cache counts as unverified.
+The check never blocks, cancels, or delays trading work.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -22,17 +23,12 @@ from typing import Optional, Protocol
 from app_config import AppConfig
 
 from ..market_clock import MarketClock, MarketSession
+from ..readiness import GatewayStatus
 from .notification_service import Message, MessageSender
 from .scheduler_service import CheckJob
 
-# One retry rides out a Gateway that is finishing a restart or login, and also
-# absorbs the one collision this check can cause itself: the dashboard readiness
-# badge probing with the same reserved client ID at the same moment (error 326).
-_ATTEMPTS = 2
-_RETRY_DELAY_SECONDS = 20.0
-# Margin over the configured connect timeout so a half-open socket cannot keep
-# the check (and the shutdown that waits for it) hanging.
-_ATTEMPT_TIMEOUT_MARGIN_SECONDS = 5.0
+# Extra wait over one probe interval, so the confirmation sample is a new one.
+_CONFIRMATION_MARGIN_SECONDS = 10.0
 
 _TITLE = "⚠️ Brokerage connection disrupted"
 # Sent as-is to the operator's notification channel.
@@ -52,12 +48,12 @@ class GatewayCheckKind(StrEnum):
 class GatewayProbe(Protocol):
     """The parent-owned Gateway operations this check reuses.
 
-    `AccountManager` implements it: the probe is the dashboard readiness path.
+    ``AccountManager`` implements it by delegating to the Gateway monitor.
     """
 
     def has_enabled_accounts(self) -> bool: ...
 
-    async def check_gateway_connectivity(self) -> tuple[str, ...]: ...
+    def gateway_status(self) -> GatewayStatus: ...
 
 
 class GatewayCheckService:
@@ -71,27 +67,30 @@ class GatewayCheckService:
         probe: GatewayProbe,
         sender: MessageSender,
         logger: Optional[logging.Logger] = None,
-        attempt_timeout_seconds: Optional[float] = None,
-        retry_delay_seconds: Optional[float] = None,
+        confirmation_delay_seconds: Optional[float] = None,
+        max_age_seconds: Optional[float] = None,
     ):
         self.config = config
         self.clock = clock
         self.probe = probe
         self.sender = sender
         self.log = logger or logging.getLogger(__name__)
-        self.attempt_timeout_seconds = (
-            config.ibkr.connection_timeout_seconds + _ATTEMPT_TIMEOUT_MARGIN_SECONDS
-            if attempt_timeout_seconds is None
-            else attempt_timeout_seconds
+        interval = config.scheduler.gateway_probe_interval_seconds
+        self.confirmation_delay_seconds = (
+            interval + _CONFIRMATION_MARGIN_SECONDS
+            if confirmation_delay_seconds is None
+            else confirmation_delay_seconds
         )
-        self.retry_delay_seconds = (
-            _RETRY_DELAY_SECONDS
-            if retry_delay_seconds is None
-            else retry_delay_seconds
+        # Three missed samples mean the cached result is no longer evidence.
+        self.max_age_seconds = (
+            3 * interval if max_age_seconds is None else max_age_seconds
         )
         # The session each check already covered in this process, so a catch-up
         # is never scheduled twice for the same window. A restart checks again.
         self._checked_on: dict[GatewayCheckKind, date] = {}
+        # The confirmation instant for a failed first sample, fixed when the
+        # check defers so repeated re-placements cannot push it back.
+        self._pending: dict[GatewayCheckKind, datetime] = {}
 
     # ------------------------------------------------------------------ #
     def jobs(self) -> tuple[CheckJob, CheckJob]:
@@ -123,6 +122,13 @@ class GatewayCheckService:
         session = self.clock.session_on_or_after(now)
         while True:
             start, end = self._window(session, kind)
+            pending_at = self._pending.get(kind)
+            if pending_at is not None:
+                if start <= pending_at < end:
+                    return pending_at
+                # A pending confirmation from another session (a suspend across
+                # days, a clock jump) must never be replayed in a loop.
+                self._pending.pop(kind, None)
             if start > now:
                 return start
             if now < end and self._checked_on.get(kind) != session.day:
@@ -164,36 +170,43 @@ class GatewayCheckService:
         # container, a suspended host) would page about a Gateway that may
         # legitimately be down, so it is dropped instead.
         if not start <= now < end:
+            self._pending.pop(kind, None)
             self.log.warning("gateway check skipped (%s): outside its window", kind)
             return
-        # Recorded even when the check below is skipped, so this process never
-        # offers the same window twice. A restart deliberately checks again.
-        self._checked_on[kind] = session.day
         if not self.probe.has_enabled_accounts():
+            # Recorded even when skipped, so this window is never offered twice.
+            self._checked_on[kind] = session.day
+            self._pending.pop(kind, None)
             self.log.debug("gateway check skipped (%s): no enabled accounts", kind)
             return
-        for attempt in range(1, _ATTEMPTS + 1):
-            try:
-                await asyncio.wait_for(
-                    self.probe.check_gateway_connectivity(),
-                    self.attempt_timeout_seconds,
-                )
-            except Exception as exc:  # noqa: BLE001 - any failure means "not verified"
-                self.log.warning(
-                    "gateway check attempt %s/%s failed (%s)",
-                    attempt,
-                    _ATTEMPTS,
-                    type(exc).__name__,
-                )
-                if attempt < _ATTEMPTS:
-                    await asyncio.sleep(self.retry_delay_seconds)
-                continue
+        pending_at = self._pending.get(kind)
+        if pending_at is not None and now < pending_at:
+            # A premature run (a manual call or a re-placement race); the
+            # confirmation sample is not due yet.
+            return
+        status = self.probe.gateway_status()
+        if self._verified(status, now):
+            self._checked_on[kind] = session.day
+            self._pending.pop(kind, None)
             self.log.info("gateway check passed (%s)", kind)
             return
+        if pending_at is None:
+            confirmation = now + timedelta(seconds=self.confirmation_delay_seconds)
+            if confirmation < end:
+                # One more sample, so a single blip or a stale cache is never
+                # paged. The scheduler re-places this check at that instant.
+                self._pending[kind] = confirmation
+                self.log.info("gateway check awaiting confirmation (%s)", kind)
+                return
+        self._checked_on[kind] = session.day
+        self._pending.pop(kind, None)
         self.log.error("gateway check failed (%s)", kind)
         await self.sender.send_message(
             Message(title=_TITLE, body=_BODY, tags=["warning"])
         )
+
+    def _verified(self, status: GatewayStatus, now: datetime) -> bool:
+        return status.ready_within(now=now, max_age_seconds=self.max_age_seconds)
 
 
 def _boundary(session: MarketSession, kind: GatewayCheckKind) -> datetime:

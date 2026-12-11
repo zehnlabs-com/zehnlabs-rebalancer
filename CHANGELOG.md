@@ -15,6 +15,12 @@
 - Dashboard polish: Notification settings places the delivery form beside the provider guide on
   desktop, the header mode badge is green when live and grey when paper, account card actions
   share one button style, and Accounts are listed in ascending account-number order.
+- Added a background IBKR Gateway monitor that probes the connection once a minute and caches
+  the result. Overview renders the cached status immediately and refreshes it every minute; the
+  Gateway card now shows only `Ready` or `Disconnected`, and a stale cache shows `Disconnected`.
+  Login no longer probes the Gateway, and the twice-daily pre-open/pre-close check reads the
+  cached result, confirming with one more sample before notifying. The managed-Account list used
+  by `Add accounts` now comes from the monitor and survives a temporary Gateway outage.
 - Added a scheduled IBKR Gateway connection check before each regular open and regular close
   (60 minutes by default, set in code, derived from the exchange calendar including half days).
   A failed check notifies the operator through the existing notification channel; it never

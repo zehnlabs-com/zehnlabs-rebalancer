@@ -15,7 +15,7 @@
 {% set label = value.value if value.value is defined else value %}
 {% set normalized = label|lower|replace(' ', '_') %}
 {% if tone is none %}
-{% set tone = 'success' if normalized in ['ready', 'configured', 'passed', 'succeeded', 'previewed'] else 'warning' if normalized in ['checking', 'pending', 'queued', 'running', 'in_progress', 'unverified', 'unknown', 'degraded', 'scheduled', 'market_closed'] else 'danger' if normalized in ['missing', 'rejected', 'unavailable', 'failed', 'interrupted'] else 'neutral' %}
+{% set tone = 'success' if normalized in ['ready', 'configured', 'passed', 'succeeded', 'previewed'] else 'warning' if normalized in ['checking', 'pending', 'queued', 'running', 'in_progress', 'unverified', 'unknown', 'degraded', 'scheduled', 'market_closed'] else 'danger' if normalized in ['missing', 'rejected', 'unavailable', 'failed', 'interrupted', 'disconnected'] else 'neutral' %}
 {% endif %}
 <span class="status-badge status-badge--{{ tone }}" data-status="{{ normalized }}">
   <span class="status-badge__mark" aria-hidden="true"></span>{{ status_label(value)|replace('_', ' ')|title }}

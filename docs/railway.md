@@ -14,7 +14,7 @@ stock Gateway image. The template is shared by direct link.
 3. Open the `rebalancer` HTTPS domain. Sign in as `admin` with `DASHBOARD_ADMIN_PASSWORD` from
    the service's **Variables** tab. Use the eye button to reveal the value or the copy button to
    copy it. The same controls are available for `VNC_PASSWORD` in `ibkr-gateway`.
-4. Wait for Gateway and Zehnlabs readiness, then add and Preview a paper Account. Follow the
+4. Confirm the Gateway card shows `Ready` and Zehnlabs access is verified, then add and Preview a paper Account. Follow the
    [paper acceptance procedure](paper-acceptance.md#remaining-railway-acceptance).
 
 If the form shows a resource provision limit, check that the destination workspace is on Hobby or

@@ -15,6 +15,7 @@ from .market_clock import MarketClock
 from .services.ably_service import AblyEventSubscriber
 from .services.account_manager import AccountManager
 from .services.gateway_check_service import GatewayCheckService
+from .services.gateway_monitor import GatewayMonitor
 from .services.notification_service import WebhookNotifier
 from .services.scheduler_service import SchedulerService
 from .services.strategy_executor import StrategyExecutor
@@ -83,6 +84,11 @@ def build_application(
     state = SQLiteState(state_path)
     registry = AccountRegistry()
     clock = MarketClock(app_config.scheduler.market_open_time)
+    gateway_monitor = GatewayMonitor(
+        config=app_config,
+        settings=runtime_settings,
+        logger=logger,
+    )
     notifier = WebhookNotifier(
         get_settings=state.get_notification_settings,
         logger=logger,
@@ -107,6 +113,7 @@ def build_application(
         state=state,
         registry=registry,
         subscriber=subscriber,
+        gateway=gateway_monitor,
         logger=logger,
     )
     work_manager = WorkManager(
@@ -127,7 +134,7 @@ def build_application(
     scheduler = SchedulerService(
         state=state,
         work_manager=work_manager,
-        checks=gateway_checks.jobs(),
+        checks=gateway_checks.jobs() + gateway_monitor.jobs(),
         logger=logger,
     )
     work_manager.set_scheduler(scheduler)

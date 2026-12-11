@@ -32,20 +32,20 @@ class FakeApplication:
         self.state = state
         self.settings = settings
 
-    def begin_readiness_refresh(self):
+    def begin_zehnlabs_refresh(self) -> bool:
         return True
 
-    async def refresh_readiness(self):
+    async def refresh_zehnlabs_readiness(self):
         return None
 
-    def login_discovery(self):
+    def discovery_result(self):
         return None
 
     def account_add_availability(self):
         return AccountAddAvailability(
             enabled=False,
             checking=False,
-            message="Account discovery is unavailable. Log out and back in to retry.",
+            message="Account discovery is unavailable. The service will retry automatically.",
         )
 
 
@@ -53,7 +53,7 @@ class ManagementFakeApplication(FakeApplication):
     def __init__(self, state, settings):
         super().__init__(state, settings)
         self.saved = []
-        self.discovery_result = None
+        self.discovered = None
         self.discovery_checking = False
 
     async def status(self):
@@ -64,15 +64,15 @@ class ManagementFakeApplication(FakeApplication):
             )
         )
 
-    def begin_readiness_refresh(self):
+    def begin_zehnlabs_refresh(self) -> bool:
         if self.discovery_checking:
             return False
-        self.discovery_result = None
+        self.discovered = None
         self.discovery_checking = True
         return True
 
-    async def refresh_readiness(self):
-        self.discovery_result = DiscoveryResult(
+    async def refresh_zehnlabs_readiness(self):
+        self.discovered = DiscoveryResult(
             accounts=("U300001",),
             strategies=(
                 StrategyCatalogEntry(name="strategy-one", long_name="Strategy One"),
@@ -81,8 +81,8 @@ class ManagementFakeApplication(FakeApplication):
         )
         self.discovery_checking = False
 
-    def login_discovery(self):
-        return self.discovery_result
+    def discovery_result(self):
+        return self.discovered
 
     async def replace_accounts(self, accounts):
         self.saved = list(accounts)
@@ -98,29 +98,29 @@ class ManagementFakeApplication(FakeApplication):
         return {}
 
     def account_add_availability(self):
-        if self.discovery_result is None:
+        if self.discovered is None:
             return AccountAddAvailability(
                 enabled=False,
                 checking=self.discovery_checking,
                 message=(
                     "Checking for accounts to add."
                     if self.discovery_checking
-                    else "Account discovery is unavailable. Log out and back in to retry."
+                    else "Account discovery is unavailable. The service will retry automatically."
                 ),
             )
         stored = {account.account_id for account in self.saved}
-        if not self.discovery_result.strategies:
+        if not self.discovered.strategies:
             return AccountAddAvailability(
                 enabled=False,
                 checking=False,
                 message="No Strategies are available to assign.",
             )
-        enabled = bool(set(self.discovery_result.accounts) - stored)
+        enabled = bool(set(self.discovered.accounts) - stored)
         return AccountAddAvailability(
             enabled=enabled,
             checking=False,
             message=(
-                "Accounts discovered at login are available to add."
+                "Accounts discovered through the Gateway are available to add."
                 if enabled
                 else "No accounts available to add."
             ),

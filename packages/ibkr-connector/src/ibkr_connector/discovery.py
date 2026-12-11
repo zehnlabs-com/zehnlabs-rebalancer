@@ -55,8 +55,10 @@ async def discover_managed_accounts(
     """Connect without startup fetches and return managed Accounts.
 
     The reserved client ID is never available to trading connections.  This
-    function performs no Account filter, position/order fetch, bind, cancel,
-    or placement operation.
+    function performs no Account filter, bind, cancel, or placement operation.
+    The pinned ``ib_async`` ``connectAsync`` still requests positions as part of
+    its startup handshake, so one read-only position snapshot is received and
+    discarded.
     """
 
     ib = (ib_factory or IB)()
