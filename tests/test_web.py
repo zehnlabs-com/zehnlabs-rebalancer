@@ -4,6 +4,7 @@ import hashlib
 import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +21,12 @@ from app.services.account_manager import (
 from app.settings import RuntimeSettings
 from app.state.sqlite import SQLiteState
 from app.web.app import create_web_app
-from app.web.auth import AuthenticationService, COOKIE_NAME, LOOPBACK_COOKIE_NAME
+from app.web.auth import (
+    AuthenticationService,
+    COOKIE_NAME,
+    IDLE_MINUTES,
+    LOOPBACK_COOKIE_NAME,
+)
 
 
 PASSWORD = "safe-dashboard-password-123"
@@ -184,6 +190,13 @@ class DashboardSecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response, csrf(response)
 
+    def authenticated_cookie(self) -> bool:
+        raw = self.client.cookies.get(COOKIE_NAME)
+        if not raw:
+            return False
+        stored = self.state.get_session(AuthenticationService._hash(raw))
+        return stored is not None and stored.authenticated
+
     def test_health_and_login_start_without_external_credentials(self):
         self.assertEqual(self.client.get("/healthz").json(), {"status": "ok"})
         response, _ = self.login_form()
@@ -308,21 +321,48 @@ class DashboardSecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.assertIn("Invalid username or password.", response.text)
 
-    def test_login_rotates_session_and_invalid_csrf_or_origin_changes_nothing(self):
-        response, token = self.login_form()
-        old = self.client.cookies.get(COOKIE_NAME)
-        invalid = self.client.post(
-            "/login",
-            data={"username": "admin", "password": PASSWORD, "csrf_token": "bad"},
-            headers={"Origin": ORIGIN},
+    def test_stale_sign_in_page_still_signs_in(self):
+        _response, token = self.login_form()
+        # The page outlived its anonymous session, which is the idle-logout case:
+        # the row the token belongs to is gone by the time the form is submitted.
+        pruned = self.state.prune_sessions(
+            datetime.now(timezone.utc) + timedelta(minutes=IDLE_MINUTES + 1),
+            IDLE_MINUTES,
         )
-        self.assertEqual(invalid.status_code, 403)
+        self.assertEqual(len(pruned), 1)
+        response = self.client.post(
+            "/login",
+            data={"username": "admin", "password": PASSWORD, "csrf_token": token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(self.authenticated_cookie())
+
+    def test_older_sign_in_page_from_one_stale_cookie_still_signs_in(self):
+        self.client.cookies.clear()
+        _first, older_token = self.login_form()
+        self.client.cookies.clear()
+        self.login_form()
+        response = self.client.post(
+            "/login",
+            data={"username": "admin", "password": PASSWORD, "csrf_token": older_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(self.authenticated_cookie())
+
+    def test_login_rotates_session_and_cross_origin_post_changes_nothing(self):
+        _response, token = self.login_form()
+        old = self.client.cookies.get(COOKIE_NAME)
         invalid_origin = self.client.post(
             "/login",
             data={"username": "admin", "password": PASSWORD, "csrf_token": token},
             headers={"Origin": "https://attacker.invalid"},
         )
         self.assertEqual(invalid_origin.status_code, 403)
+        self.assertFalse(self.authenticated_cookie())
         good = self.client.post(
             "/login",
             data={"username": "admin", "password": PASSWORD, "csrf_token": token},
@@ -331,6 +371,100 @@ class DashboardSecurityTests(unittest.TestCase):
         )
         self.assertEqual(good.status_code, 303)
         self.assertNotEqual(old, self.client.cookies.get(COOKIE_NAME))
+
+    def test_cross_origin_sign_in_creates_no_session(self):
+        self.client.cookies.clear()
+        response = self.client.post(
+            "/login",
+            data={"username": "admin", "password": PASSWORD, "csrf_token": "stale"},
+            headers={"Origin": "https://attacker.invalid"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("set-cookie", response.headers)
+        self.assertIsNone(self.client.cookies.get(COOKIE_NAME))
+        self.assertEqual(
+            self.state.prune_sessions(
+                datetime.now(timezone.utc) + timedelta(minutes=IDLE_MINUTES + 1),
+                IDLE_MINUTES,
+            ),
+            (),
+        )
+
+    def test_stale_sign_in_page_does_not_bypass_throttling(self):
+        _response, token = self.login_form()
+        self.state.prune_sessions(
+            datetime.now(timezone.utc) + timedelta(minutes=IDLE_MINUTES + 1),
+            IDLE_MINUTES,
+        )
+        for _ in range(4):
+            response = self.client.post(
+                "/login",
+                data={"username": "admin", "password": "wrong", "csrf_token": token},
+                headers={"Origin": ORIGIN},
+            )
+            self.assertEqual(response.status_code, 401)
+        fifth = self.client.post(
+            "/login",
+            data={"username": "admin", "password": "wrong", "csrf_token": token},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(fifth.status_code, 429)
+        self.assertEqual(fifth.headers["retry-after"], "900")
+
+    def test_pruning_another_session_keeps_the_signed_in_token(self):
+        _response, token = self.login_form()
+        signed_in = self.client.post(
+            "/login",
+            data={"username": "admin", "password": PASSWORD, "csrf_token": token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(signed_in.status_code, 303)
+
+        second = TestClient(
+            create_web_app(FakeApplication(self.state, self.settings), self.auth),
+            base_url=ORIGIN,
+        )
+        self.addCleanup(second.close)
+        self.assertEqual(second.get("/login").status_code, 200)
+        stale_hash = AuthenticationService._hash(second.cookies.get(COOKIE_NAME))
+        self.state.touch_session(
+            stale_hash, datetime.now(timezone.utc) - timedelta(minutes=IDLE_MINUTES + 5)
+        )
+
+        live_hash = AuthenticationService._hash(self.client.cookies.get(COOKIE_NAME))
+        open_form_token = self.auth._csrf_tokens[live_hash]
+        # Any request prunes; the signed-in page's token must survive the prune.
+        self.client.get("/login", follow_redirects=False)
+        self.assertIsNone(self.state.get_session(stale_hash))
+        self.assertEqual(self.auth._csrf_tokens.get(live_hash), open_form_token)
+
+        logout = self.client.post(
+            "/logout",
+            data={"csrf_token": open_form_token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        self.assertEqual(logout.status_code, 303)
+
+    def test_failed_sign_in_from_a_signed_in_browser_keeps_the_session_token(self):
+        _response, token = self.login_form()
+        self.client.post(
+            "/login",
+            data={"username": "admin", "password": PASSWORD, "csrf_token": token},
+            headers={"Origin": ORIGIN},
+            follow_redirects=False,
+        )
+        live_hash = AuthenticationService._hash(self.client.cookies.get(COOKIE_NAME))
+        before = self.state.get_session(live_hash).csrf_hash
+
+        failed = self.client.post(
+            "/login",
+            data={"username": "admin", "password": "wrong", "csrf_token": "bogus"},
+            headers={"Origin": ORIGIN},
+        )
+        self.assertEqual(failed.status_code, 401)
+        self.assertEqual(self.state.get_session(live_hash).csrf_hash, before)
 
     def test_fifth_failure_is_throttled_and_persists(self):
         for _ in range(4):

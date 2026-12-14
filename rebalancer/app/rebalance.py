@@ -156,7 +156,7 @@ def _validate_sell_states(
     ):
         raise _RunFailed(
             FailureReason.ORDERS_FAILED,
-            "IBKR returned incomplete or inconsistent sell-order status.",
+            "The broker returned incomplete or inconsistent sell-order status.",
         )
 
     for state in states:
@@ -206,7 +206,7 @@ def _validate_sell_states(
         ):
             raise _RunFailed(
                 FailureReason.ORDERS_FAILED,
-                "IBKR returned incomplete or inconsistent sell-order status.",
+                "The broker returned incomplete or inconsistent sell-order status.",
             )
     return list(states)
 
@@ -346,7 +346,7 @@ async def _wait_for_buy_acknowledgements(
             return (
                 _current_buy_results(orders_and_handles, []),
                 FailureReason.ORDERS_FAILED,
-                "IBKR buy-order status became unavailable.",
+                "The broker's buy-order status became unavailable.",
                 False,
             )
         results = _current_buy_results(orders_and_handles, states)
@@ -455,7 +455,7 @@ async def _wait_for_orders(
             )
             raise _RunFailed(
                 FailureReason.ORDERS_FAILED,
-                "IBKR sell-order status became unavailable.",
+                "The broker's sell-order status became unavailable.",
             ) from None
 
         terminal = [
@@ -470,7 +470,7 @@ async def _wait_for_orders(
         ):
             raise _RunFailed(
                 FailureReason.ORDERS_FAILED,
-                "IBKR returned contradictory sell-order progress.",
+                "The broker returned contradictory sell-order progress.",
                 sell_evidence=evidence,
             )
         highest_filled_by_handle.update(
@@ -822,8 +822,8 @@ async def rebalance_account(
                 nlv = state0.net_liquidation
                 nlv_mismatch = (nlv > 0 and abs(V0 - nlv) / nlv > 0.02) or (nlv <= 0 and V0 > 0)
                 if nlv_mismatch:
-                    message = (f"Computed portfolio value ${V0:,.2f} differs from IBKR "
-                               f"NetLiquidation ${nlv:,.2f} by more than 2%.")
+                    message = (f"Computed portfolio value ${V0:,.2f} differs from the broker's "
+                               f"reported net liquidation value ${nlv:,.2f} by more than 2%.")
                     if mode == "live":
                         return await fail(FailureReason.ACCOUNT_DATA_MISMATCH, message)
                     notes.append(_note("warning", message))

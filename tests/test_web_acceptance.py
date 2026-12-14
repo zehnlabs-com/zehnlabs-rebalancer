@@ -27,6 +27,7 @@ from app.results import (
     FailureReason,
     NoteOut,
     PlannedOrderOut,
+    PriceEvidence,
     RecordedAllocation,
     RunMode,
     RunOutcome,
@@ -730,6 +731,11 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
 
     def test_readiness_states_are_specific_and_safe(self):
+        # The Gateway cache is aged out by wall-clock time, so refresh the sample
+        # immediately before rendering to keep a slow run deterministic.
+        self.harness.accounts.gateway = self.harness.accounts.gateway.model_copy(
+            update={"checked_at": datetime.now(timezone.utc)}
+        )
         client, _ = self.harness.login()
         initial = client.get("/")
         self.assertIn('data-status="ready"', initial.text)
@@ -1347,7 +1353,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertEqual(capped.count(">View more</a>"), 1)
         self.assertIn(f'aria-label="View more runs for account {ACCOUNT_ID}"', capped)
 
-    def test_activity_preview_window_excludes_older_records(self):
+    def test_activity_preview_includes_the_newest_record_regardless_of_age(self):
         old = self.harness.application.submit_work(
             ACCOUNT_ID, WorkAction.REBALANCE, "window-old"
         ).item
@@ -1357,9 +1363,8 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         client, _ = self.harness.login()
 
         view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
-        self.assertNotIn(old.work_id, view)
-        self.assertIn("No activity in the last seven days", view)
-        self.assertIn(f'aria-label="View more activity for account {ACCOUNT_ID}"', view)
+        self.assertIn(old.work_id, view)
+        self.assertNotIn(f'aria-label="View more activity for account {ACCOUNT_ID}"', view)
 
         history = client.get(f"/accounts/{ACCOUNT_ID}/activity").text
         self.assertIn(old.work_id, history)
@@ -1374,7 +1379,31 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.harness.state.cancel_work_item(recent.work_id, "recent")
         view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
         self.assertIn(recent.work_id, view)
-        self.assertNotIn("No activity in the last seven days", view)
+        # The window now ends at the newest record, so the eight-day-old one is
+        # outside it and the full history is one click away.
+        self.assertNotIn(old.work_id, view)
+        self.assertIn(f'aria-label="View more activity for account {ACCOUNT_ID}"', view)
+
+    def test_activity_preview_window_ends_at_the_newest_record(self):
+        now = datetime.now(timezone.utc)
+        old = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.REBALANCE, "anchor-old"
+        ).item
+        self.harness.state.cancel_work_item(
+            old.work_id, "old", now=now - timedelta(days=60)
+        )
+        recent = self.harness.application.submit_work(
+            ACCOUNT_ID, WorkAction.PREVIEW, "anchor-recent"
+        ).item
+        self.harness.state.cancel_work_item(
+            recent.work_id, "recent", now=now - timedelta(days=2)
+        )
+        client, _ = self.harness.login()
+
+        view = client.get(f"/accounts/{ACCOUNT_ID}/view").text
+        self.assertIn(recent.work_id, view)
+        self.assertNotIn(old.work_id, view)
+        self.assertIn(f'aria-label="View more activity for account {ACCOUNT_ID}"', view)
 
     def test_history_pages_cover_every_record_without_duplicates(self):
         now = datetime.now(timezone.utc)
@@ -1451,8 +1480,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn('<th scope="col">Time</th>', view)
         self.assertEqual(view.count('href="/work/'), 10)
         self.assertIn('aria-label="View more activity for account', view)
-        self.assertIn("No Runs in the last seven days", view)
-        self.assertIn('aria-label="View more runs for account', view)
+        # The ten-day-old run is the newest run, so it is inside the window.
+        self.assertIn('href="/runs/only-old-run"', view)
+        self.assertNotIn('aria-label="View more runs for account', view)
 
     def test_account_view_groups_history_and_renders_two_line_details(self):
         self.harness.record_successful_preview(run_id="layout-run")
@@ -1760,7 +1790,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             detail,
         )
         self.assertRegex(detail, rf'class="run-refresh">\s*<a href="{path}">\s*Refresh')
-        self.assertIn(f'href="/accounts#account-{ACCOUNT_ID}">{ACCOUNT_ID}</a>', detail)
+        self.assertIn(
+            f'<dd><a href="/accounts/{ACCOUNT_ID}/view">{ACCOUNT_ID}</a></dd>', detail
+        )
         self.assertIn(f'id="account-{ACCOUNT_ID}"', client.get("/accounts").text)
         self.assertIn(f'href="/work/{item.work_id}">{item.work_id}</a>', detail)
         self.assertEqual(client.get(f"/work/{item.work_id}").status_code, 200)
@@ -1783,7 +1815,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         detail = client.get(f"/runs/{run_id}")
         self.assertEqual(detail.status_code, 200)
         self.assertIn(f"<dd>{ACCOUNT_ID}</dd>", detail.text)
-        self.assertNotIn(f'href="/accounts#account-{ACCOUNT_ID}"', detail.text)
+        self.assertNotIn(f'<dd><a href="/accounts/{ACCOUNT_ID}/view">', detail.text)
 
     def test_retained_run_does_not_link_to_an_account_in_another_mode(self):
         live_account = self.harness.account.model_copy(update={"type": "live"})
@@ -1794,7 +1826,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         detail = client.get(f"/runs/{run_id}")
         self.assertEqual(detail.status_code, 200)
         self.assertIn(f"<dd>{ACCOUNT_ID}</dd>", detail.text)
-        self.assertNotIn(f'href="/accounts#account-{ACCOUNT_ID}"', detail.text)
+        self.assertNotIn(f'<dd><a href="/accounts/{ACCOUNT_ID}/view">', detail.text)
 
     def test_live_run_detail_describes_buy_acknowledgement_and_estimated_cash(self):
         requested = utc_now_text(self.harness.clock.now())
@@ -1934,6 +1966,7 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("BUY 3 requested", success.text)
         self.assertIn("LIMIT @ 12.34", success.text)
         self.assertIn("Broker status Submitted", success.text)
+        self.assertNotIn("Application status FILLED · Broker status Filled", success.text)
         self.assertNotIn("BUY 3 filled", success.text)
         self.assertNotIn("avg 12.34", success.text)
         self.assertIn("Estimated cash after all buys fill at their limit prices", success.text)
@@ -2064,9 +2097,214 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         )
         self.assertIn("Broker impact is unknown.", interrupted.text)
         self.assertIn(
-            "Inspect IBKR open orders and positions before starting another rebalance.",
+            "Inspect broker open orders and positions before starting another rebalance.",
             interrupted.text,
         )
+
+    def test_import_panel_explains_why_import_is_unavailable(self):
+        client, _ = self.harness.login()
+
+        accounts = client.get("/accounts").text
+        self.assertIn(
+            "Import is not available because you have existing accounts.", accounts
+        )
+        self.assertNotIn('action="/accounts/import"', accounts)
+
+        empty = DashboardHarness(include_account=False)
+        self.addCleanup(empty.close)
+        empty_client, _ = empty.login()
+        empty_page = empty_client.get("/accounts").text
+        self.assertNotIn(
+            "Import is not available because you have existing accounts.", empty_page
+        )
+        self.assertIn('action="/accounts/import"', empty_page)
+
+    def test_overview_recent_runs_orders_columns_and_links(self):
+        run_id = self.harness.record_successful_preview(run_id="overview-row")
+        client, _ = self.harness.login()
+
+        page = client.get("/").text
+        self.assertIn(
+            '<th scope="col">Requested</th><th scope="col">Account</th>'
+            '<th scope="col">Type</th><th scope="col">Status</th>'
+            '<th scope="col">Outcome</th>',
+            page,
+        )
+        self.assertIn(f'href="/runs/{run_id}"', page)
+        self.assertIn(
+            f'<a href="/accounts/{ACCOUNT_ID}/view">{ACCOUNT_ID}</a>', page
+        )
+        self.assertIn(
+            '<span class="table-secondary"><span class="visually-hidden">Strategy: </span>'
+            "Strategy One</span>",
+            page,
+        )
+        self.assertLess(page.index(f'href="/runs/{run_id}"'), page.index(f">{ACCOUNT_ID}</a>"))
+
+        self.harness.state.replace_accounts("paper", [])
+        removed = client.get("/").text
+        self.assertIn(ACCOUNT_ID, removed)
+        self.assertNotIn(f'<a href="/accounts/{ACCOUNT_ID}/view">', removed)
+
+    def test_run_detail_shows_allocations_and_code_json(self):
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="allocations-presentation",
+            batch_id="allocations-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        record = RunRecord(
+            run_id=start.run_id,
+            account_id=ACCOUNT_ID,
+            strategy_name=self.harness.account.strategy_name,
+            mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            started_at=requested,
+            finished_at=requested,
+            outcome=RunOutcome.PREVIEWED,
+            raw_weights={"BBB": 0.6, "AAA": 0.4},
+            targets={"AAA": 0.5, "BBB": 0.5},
+            estimated_cash_remaining=42.25,
+            prices={"AAA": PriceEvidence(used_mark=10.0, mark_source="last")},
+        )
+        self.harness.state.start_runs([start])
+        self.harness.state.finish_run(
+            AccountRunResult(
+                run_id=start.run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.PREVIEW,
+                source=RunSource.DASHBOARD,
+                outcome=RunOutcome.PREVIEWED,
+                estimated_cash_remaining=42.25,
+                record=record,
+            )
+        )
+        client, _ = self.harness.login()
+
+        page = client.get(f"/runs/{start.run_id}").text
+        self.assertIn('<h2 id="allocations-title">Allocations</h2>', page)
+        self.assertIn('<h3 id="strategy-allocations-title">Strategy allocations</h3>', page)
+        self.assertIn('<h3 id="optimized-allocations-title">Optimized allocations</h3>', page)
+        self.assertIn("<h3>Estimated remaining cash</h3>", page)
+        self.assertIn("40.00%", page)
+        self.assertIn("60.00%", page)
+        self.assertIn("50.00%", page)
+        self.assertIn("$42.25", page)
+        self.assertLess(page.index('id="allocations-title"'), page.index("<h2>Sells</h2>"))
+        self.assertIn("<code>", page)
+
+    def test_recent_runs_leave_an_account_from_another_mode_unlinked(self):
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="other-mode-run",
+            batch_id="other-mode-batch",
+            account=self.harness.account,
+            trading_mode="live",
+            run_mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        self.harness.state.start_runs([start])
+        client, _ = self.harness.login()
+
+        overview = client.get("/").text
+        self.assertIn(ACCOUNT_ID, overview)
+        self.assertNotIn(f'<a href="/accounts/{ACCOUNT_ID}/view">', overview)
+
+        detail = client.get("/runs/other-mode-run").text
+        self.assertIn(f"<dd>{ACCOUNT_ID}</dd>", detail)
+        self.assertIn(">Back to accounts</a>", detail)
+
+    def test_run_detail_allocations_distinguish_empty_from_missing(self):
+        def record(run_id, **record_kwargs):
+            requested = utc_now_text(self.harness.clock.now())
+            start = RunStart(
+                run_id=run_id,
+                batch_id="allocations-batch",
+                account=self.harness.account,
+                trading_mode=self.harness.settings.trading_mode,
+                run_mode=RunMode.PREVIEW,
+                source=RunSource.DASHBOARD,
+                requested_at=requested,
+            )
+            self.harness.state.start_runs([start])
+            run_record = RunRecord(
+                run_id=run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.PREVIEW,
+                source=RunSource.DASHBOARD,
+                started_at=requested,
+                finished_at=requested,
+                outcome=RunOutcome.PREVIEWED,
+                **record_kwargs,
+            )
+            self.harness.state.finish_run(
+                AccountRunResult(
+                    run_id=run_id,
+                    account_id=ACCOUNT_ID,
+                    strategy_name=self.harness.account.strategy_name,
+                    mode=RunMode.PREVIEW,
+                    source=RunSource.DASHBOARD,
+                    outcome=RunOutcome.PREVIEWED,
+                    estimated_cash_remaining=run_record.estimated_cash_remaining,
+                    record=run_record,
+                )
+            )
+            return run_id
+
+        empty_id = record(
+            "allocations-empty",
+            raw_weights={},
+            targets={},
+            estimated_cash_remaining=50000.0,
+        )
+        missing_id = record("allocations-missing")
+        client, _ = self.harness.login()
+
+        empty_page = client.get(f"/runs/{empty_id}").text
+        block = empty_page[
+            empty_page.index('id="allocations-title"') : empty_page.index("<h2>Sells</h2>")
+        ]
+        self.assertIn("No allocations.", block)
+        self.assertNotIn("Not recorded", block)
+        self.assertIn("$50,000.00", block)
+
+        missing_page = client.get(f"/runs/{missing_id}").text
+        self.assertNotIn('id="allocations-title"', missing_page)
+
+        partial_id = record(
+            "allocations-partial",
+            raw_weights={"AAA": 0.5},
+            targets={"AAA": 1.0},
+        )
+        partial_page = client.get(f"/runs/{partial_id}").text
+        partial_block = partial_page[
+            partial_page.index('id="allocations-title"') : partial_page.index("<h2>Sells</h2>")
+        ]
+        self.assertIn("<td>AAA</td>", partial_block)
+        self.assertIn('<p class="muted small">Not recorded</p>', partial_block)
+        self.assertNotIn("allocation-cash", partial_block)
+
+    def test_readiness_does_not_claim_unverified_delivery(self):
+        self.harness.state.save_notification_settings(
+            NotificationSettings(
+                enabled=True,
+                provider=NotificationProvider.NTFY,
+                destination="topic",
+                post_format=NotificationPostFormat.TEXT,
+            )
+        )
+        client, _ = self.harness.login()
+
+        page = client.get("/").text
+        self.assertIn("Notifications are configured.", page)
+        self.assertNotIn("Delivery has not been verified", page)
 
     def test_preview_and_rebalance_dispatch_sequentially_in_priority_order(self):
         self.harness.application.submit_work(

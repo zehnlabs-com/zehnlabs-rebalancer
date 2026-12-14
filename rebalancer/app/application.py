@@ -36,6 +36,7 @@ from .state.models import (
     WorkSource,
     WorkStatus,
     WorkSubmissionReceipt,
+    parse_utc,
     utc_now_text,
 )
 from .state.sqlite import SQLiteState
@@ -44,6 +45,25 @@ RECENT_HISTORY_DAYS = 7
 HISTORY_PREVIEW_LIMIT = 10
 HISTORY_PAGE_SIZE = 50
 MAX_HISTORY_PAGE = 10_000
+
+
+def _work_history_time(item: WorkItem) -> str:
+    """The timestamp the activity preview orders and windows by."""
+    return item.finished_at or item.started_at or item.created_at
+
+
+def _history_cutoff(anchor: str) -> str:
+    """Seven days before the newest displayed record."""
+    return utc_now_text(parse_utc(anchor) - timedelta(days=RECENT_HISTORY_DAYS))
+
+
+def _run_account(
+    account: Optional[AccountConfig], run: StoredRun
+) -> Optional[AccountConfig]:
+    """The Account page target for a run, or ``None`` when it must stay plain text."""
+    if account is None or account.type != run.trading_mode:
+        return None
+    return account
 
 _TERMINAL_WORK_STATUSES = (
     WorkStatus.COMPLETED,
@@ -141,6 +161,15 @@ class ReadinessStatus(BaseModel):
     degraded_error: Optional[str] = None
 
 
+class RecentRunRow(BaseModel):
+    """One Overview → Recent Runs row, with its account link availability."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run: StoredRun
+    account_available: bool
+
+
 class DashboardStatus(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -148,7 +177,7 @@ class DashboardStatus(BaseModel):
     onboarded: bool
     accepting_mutations: bool
     pending_work: int
-    recent_runs: tuple[StoredRun, ...]
+    recent_runs: tuple[RecentRunRow, ...]
     readiness: ReadinessStatus
     critical_storage_error: Optional[str] = None
 
@@ -284,16 +313,23 @@ class RebalancerApplication:
         else:
             notifications = NotificationReadiness(
                 state=NotificationState.CONFIGURED,
-                message=(
-                    "Notifications are configured. Delivery has not been verified."
-                ),
+                message="Notifications are configured.",
             )
+        accounts = self.list_accounts()
+        by_id = {account.account_id: account for account in accounts}
+        recent_runs = tuple(
+            RecentRunRow(
+                run=run,
+                account_available=_run_account(by_id.get(run.account_id), run) is not None,
+            )
+            for run in self.state.list_runs(limit=10)
+        )
         return DashboardStatus(
             trading_mode=self.settings.trading_mode,
-            onboarded=self._onboarded(),
+            onboarded=self._onboarded(accounts),
             accepting_mutations=self.accepting_mutations and self.executor.accepting,
             pending_work=len(pending),
-            recent_runs=tuple(self.state.list_runs(limit=10)),
+            recent_runs=recent_runs,
             readiness=ReadinessStatus(
                 database_ready=self.state.health_check(),
                 gateway_configured=bool(self.settings.ib_host),
@@ -468,10 +504,10 @@ class RebalancerApplication:
             configuration_fingerprint=fingerprint,
         )
 
-    def _onboarded(self) -> bool:
-        accounts = self.state.list_accounts(self.settings.trading_mode)
-        return bool(accounts) and all(
-            not account.enabled or bool(account.strategy_name) for account in accounts
+    def _onboarded(self, accounts: Optional[Sequence[AccountConfig]] = None) -> bool:
+        rows = self.list_accounts() if accounts is None else accounts
+        return bool(rows) and all(
+            not account.enabled or bool(account.strategy_name) for account in rows
         )
 
     def cancel_work(self, work_id: str) -> Optional[WorkItem]:
@@ -487,6 +523,10 @@ class RebalancerApplication:
             ),
             None,
         )
+
+    def run_account(self, run: StoredRun) -> Optional[AccountConfig]:
+        """The Account page target for a run, or ``None`` when it must stay plain text."""
+        return _run_account(self.account(run.account_id), run)
 
     def account_card_summaries(self) -> dict[str, AccountCardSummary]:
         summaries: dict[str, AccountCardSummary] = {}
@@ -504,25 +544,35 @@ class RebalancerApplication:
         return summaries
 
     def account_history_preview(self, account_id: str) -> AccountHistoryPreview:
-        """Recent actions and Runs for one Account, with older-history flags."""
+        """Recent actions and Runs for one Account, with older-history flags.
 
-        cutoff = utc_now_text(
-            datetime.now(timezone.utc) - timedelta(days=RECENT_HISTORY_DAYS)
+        The preview spans at most seven days back from the newest retained record,
+        not from now, so a dormant Account still shows its most recent history.
+        """
+
+        work_items = self.state.list_work_items(
+            account_id=account_id,
+            statuses=_TERMINAL_WORK_STATUSES,
+            limit=HISTORY_PREVIEW_LIMIT + 1,
+            newest_first=True,
         )
-        recent_work = [
-            item
-            for item in self.state.list_work_items(
-                account_id=account_id,
-                statuses=_TERMINAL_WORK_STATUSES,
-                limit=HISTORY_PREVIEW_LIMIT + 1,
-                newest_first=True,
-            )
-            if (item.finished_at or item.created_at) >= cutoff
-        ]
         runs = self.state.list_runs(
             account_id=account_id,
-            since=cutoff,
             limit=HISTORY_PREVIEW_LIMIT + 1,
+        )
+        work_cutoff = (
+            _history_cutoff(_work_history_time(work_items[0])) if work_items else None
+        )
+        run_cutoff = _history_cutoff(runs[0].requested_at) if runs else None
+        recent_work = (
+            [item for item in work_items if _work_history_time(item) >= work_cutoff]
+            if work_cutoff is not None
+            else []
+        )
+        recent_runs = (
+            [run for run in runs if run.requested_at >= run_cutoff]
+            if run_cutoff is not None
+            else []
         )
         return AccountHistoryPreview(
             active=tuple(
@@ -533,18 +583,26 @@ class RebalancerApplication:
                 )
             ),
             activity=tuple(recent_work[:HISTORY_PREVIEW_LIMIT]),
-            runs=tuple(runs[:HISTORY_PREVIEW_LIMIT]),
+            runs=tuple(recent_runs[:HISTORY_PREVIEW_LIMIT]),
             more_activity=(
                 len(recent_work) > HISTORY_PREVIEW_LIMIT
-                or self.state.has_work_items_before(
-                    account_id,
-                    statuses=_TERMINAL_WORK_STATUSES,
-                    finished_before=cutoff,
+                or (
+                    work_cutoff is not None
+                    and self.state.has_work_items_before(
+                        account_id,
+                        statuses=_TERMINAL_WORK_STATUSES,
+                        finished_before=work_cutoff,
+                    )
                 )
             ),
             more_runs=(
-                len(runs) > HISTORY_PREVIEW_LIMIT
-                or self.state.has_runs_before(account_id, requested_before=cutoff)
+                len(recent_runs) > HISTORY_PREVIEW_LIMIT
+                or (
+                    run_cutoff is not None
+                    and self.state.has_runs_before(
+                        account_id, requested_before=run_cutoff
+                    )
+                )
             ),
         )
 

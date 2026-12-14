@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from types import MappingProxyType
 from typing import Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .presentation import format_dashboard_time, format_strategy_name
 from .results import (
@@ -30,8 +30,8 @@ SuccessActivity = Literal[
     "sell_only",
     "no_orders",
 ]
-_INSPECT_IBKR_ACTION = (
-    "Inspect IBKR open orders and positions before starting another rebalance."
+_INSPECT_BROKER_ACTION = (
+    "Inspect broker open orders and positions before starting another rebalance."
 )
 
 
@@ -62,33 +62,33 @@ FAILURE_REASON_PRESENTATION: Mapping[FailureReason, PresentationCopy] = MappingP
         ),
         FailureReason.CONNECTION_FAILED: PresentationCopy(
             verdict="Broker connection failed",
-            summary="The run could not establish the required IBKR connection.",
+            summary="The run could not establish the required broker connection.",
             tone="error",
-            next_action="Check IBKR Gateway connectivity and authentication before retrying.",
+            next_action="Check the Gateway connection and authentication before retrying.",
         ),
         FailureReason.CANCEL_NOT_CONFIRMED: PresentationCopy(
             verdict="Earlier order cancellation unconfirmed",
             summary="The run could not confirm that earlier application orders were cancelled.",
             tone="error",
-            next_action=_INSPECT_IBKR_ACTION,
+            next_action=_INSPECT_BROKER_ACTION,
         ),
         FailureReason.FOREIGN_ORDERS: PresentationCopy(
             verdict="Other working orders detected",
-            summary="The run stopped because IBKR reported working orders from another source.",
+            summary="The run stopped because the broker reported working orders from another source.",
             tone="error",
-            next_action="Resolve the other working orders in IBKR before starting another rebalance.",
+            next_action="Resolve the other working orders at the broker before starting another rebalance.",
         ),
         FailureReason.ACCOUNT_DATA_UNAVAILABLE: PresentationCopy(
             verdict="Account data unavailable",
-            summary="The run could not read all required account data from IBKR.",
+            summary="The run could not read all required account data from the broker.",
             tone="error",
-            next_action="Check IBKR account data and try the run again.",
+            next_action="Check the broker's account data and try the run again.",
         ),
         FailureReason.ACCOUNT_DATA_MISMATCH: PresentationCopy(
             verdict="Account value changed unexpectedly",
             summary="The account values did not pass the run's safety cross-check.",
             tone="error",
-            next_action="Review the recorded account state and current IBKR positions before retrying.",
+            next_action="Review the recorded account state and current broker positions before retrying.",
         ),
         FailureReason.PRICING_FAILED: PresentationCopy(
             verdict="Required prices unavailable",
@@ -110,9 +110,9 @@ FAILURE_REASON_PRESENTATION: Mapping[FailureReason, PresentationCopy] = MappingP
         ),
         FailureReason.ORDER_PLACEMENT_FAILED: PresentationCopy(
             verdict="Order submission failed",
-            summary="The run stopped while submitting an order to IBKR.",
+            summary="The run stopped while submitting an order to the broker.",
             tone="error",
-            next_action=_INSPECT_IBKR_ACTION,
+            next_action=_INSPECT_BROKER_ACTION,
         ),
         FailureReason.ORDERS_FAILED: PresentationCopy(
             verdict="Required order state failed validation",
@@ -120,13 +120,13 @@ FAILURE_REASON_PRESENTATION: Mapping[FailureReason, PresentationCopy] = MappingP
                 "A required order failed or its broker status was unavailable or inconsistent."
             ),
             tone="error",
-            next_action=_INSPECT_IBKR_ACTION,
+            next_action=_INSPECT_BROKER_ACTION,
         ),
         FailureReason.ORDERS_TIMED_OUT: PresentationCopy(
             verdict="Order progress timed out",
             summary="A required order stopped making progress before the inactivity deadline.",
             tone="error",
-            next_action=_INSPECT_IBKR_ACTION,
+            next_action=_INSPECT_BROKER_ACTION,
         ),
         FailureReason.STRATEGY_BUSY: PresentationCopy(
             verdict="Strategy already running",
@@ -138,13 +138,13 @@ FAILURE_REASON_PRESENTATION: Mapping[FailureReason, PresentationCopy] = MappingP
             verdict="Execution worker stopped",
             summary="The worker stopped before it could return complete run evidence.",
             tone="error",
-            next_action=_INSPECT_IBKR_ACTION,
+            next_action=_INSPECT_BROKER_ACTION,
         ),
         FailureReason.INTERNAL_ERROR: PresentationCopy(
             verdict="Internal execution error",
             summary="The run stopped because of an unexpected internal error.",
             tone="error",
-            next_action="Inspect IBKR when broker activity cannot be ruled out, then review application logs.",
+            next_action="Check the broker for working orders and positions when activity cannot be ruled out, then review the application logs.",
         ),
     }
 )
@@ -193,7 +193,7 @@ RUN_STATUS_PRESENTATION: Mapping[RunStatus, PresentationCopy] = MappingProxyType
             verdict="Run interrupted",
             summary="The process stopped before a durable result was recorded.",
             tone="error",
-            next_action=_INSPECT_IBKR_ACTION,
+            next_action=_INSPECT_BROKER_ACTION,
         ),
     }
 )
@@ -202,6 +202,23 @@ RUN_STATUS_PRESENTATION: Mapping[RunStatus, PresentationCopy] = MappingProxyType
 class RunFactView(_ViewModel):
     label: str
     value: str
+
+
+class AllocationView(_ViewModel):
+    symbol: str
+    weight: str
+
+
+class AllocationsView(_ViewModel):
+    """Strategy targets, the targets used for planning, and the cash left over.
+
+    ``None`` means the value was not recorded; an empty tuple means the run
+    recorded that the strategy holds nothing.
+    """
+
+    strategy: Optional[tuple[AllocationView, ...]] = None
+    optimized: Optional[tuple[AllocationView, ...]] = None
+    estimated_cash_remaining: Optional[str] = None
 
 
 class RunTimingView(_ViewModel):
@@ -231,9 +248,13 @@ class SellActivityView(_ViewModel):
         lines = [
             f"Requested {self.requested_quantity} · Filled {self.filled_quantity}"
             f" · Remaining {self.remaining_quantity}",
-            f"Application status {self.application_status} · Broker status {self.broker_status}",
-            f"Average fill price {self.average_fill_price}",
         ]
+        if not (_is_filled(self.application_status) and _is_filled(self.broker_status)):
+            lines.append(
+                f"Application status {self.application_status}"
+                f" · Broker status {self.broker_status}"
+            )
+        lines.append(f"Average fill price {self.average_fill_price}")
         if self.hold_reason:
             lines.append(f"Hold reason {self.hold_reason}")
         if self.market_cap_price:
@@ -252,11 +273,13 @@ class BuyActivityView(_ViewModel):
 
     @property
     def evidence_lines(self) -> tuple[str, ...]:
-        return (
+        lines = [
             f"BUY {self.requested_quantity} requested · {self.order_type} @ {self.limit_price}"
             f" · {self.acknowledgement}",
-            f"Broker status {self.broker_status}",
-        )
+        ]
+        if not _is_filled(self.broker_status):
+            lines.append(f"Broker status {self.broker_status}")
+        return tuple(lines)
 
 
 class BrokerActivityView(_ViewModel):
@@ -286,6 +309,7 @@ class RunNoteView(_ViewModel):
 class InvestigationItemView(_ViewModel):
     label: str
     value: str
+    is_json: bool = False
 
 
 class InvestigationSectionView(_ViewModel):
@@ -309,6 +333,7 @@ class RunDetailView(_ViewModel):
     broker_activity: BrokerActivityView
     planned_sells: tuple[PlannedOrderView, ...]
     planned_buys: tuple[PlannedOrderView, ...]
+    allocations: AllocationsView = Field(default_factory=AllocationsView)
     retry_information: Optional[str] = None
     notes: tuple[RunNoteView, ...] = ()
     investigation: tuple[InvestigationSectionView, ...] = ()
@@ -382,6 +407,11 @@ _RETRY_NOTES = frozenset(
 
 def _number(value: float) -> str:
     return f"{value:g}"
+
+
+def _is_filled(value: str) -> bool:
+    """True when a stored status says the order filled, in any letter case."""
+    return value.strip().lower() == "filled"
 
 
 def _broker_error(code: Optional[int], message: Optional[str]) -> Optional[str]:
@@ -482,6 +512,34 @@ def _planned_views(orders: Sequence[PlannedOrderOut]) -> tuple[PlannedOrderView,
     )
 
 
+def _money(value: float) -> str:
+    return f"${value:,.2f}"
+
+
+def _allocation_views(
+    weights: Optional[Mapping[str, float]],
+) -> Optional[tuple[AllocationView, ...]]:
+    if weights is None:
+        return None
+    return tuple(
+        AllocationView(symbol=symbol, weight=f"{weight:.2%}")
+        for symbol, weight in sorted(weights.items())
+    )
+
+
+def _allocations(run: StoredRun, record: Optional[RunRecord]) -> AllocationsView:
+    if record is None:
+        return AllocationsView()
+    cash = record.estimated_cash_remaining
+    if cash is None:
+        cash = run.estimated_cash_remaining
+    return AllocationsView(
+        strategy=_allocation_views(record.raw_weights),
+        optimized=_allocation_views(record.targets),
+        estimated_cash_remaining=_money(cash) if cash is not None else None,
+    )
+
+
 def _evidence_message(run: StoredRun, record: Optional[RunRecord]) -> str:
     if run.run_mode == RunMode.PREVIEW:
         return "Broker evidence is not applicable to Preview."
@@ -533,7 +591,7 @@ def _sell_impact(
     if not record.executed:
         return (
             "Sell submission began, but broker impact cannot be confirmed.",
-            _INSPECT_IBKR_ACTION,
+            _INSPECT_BROKER_ACTION,
         )
     fully_filled = all(
         order.filled_quantity >= order.quantity
@@ -548,9 +606,9 @@ def _sell_impact(
     if any(order.filled_quantity > 0 for order in record.executed):
         return (
             "Sell orders partially filled and incomplete sells may still be active.",
-            _INSPECT_IBKR_ACTION,
+            _INSPECT_BROKER_ACTION,
         )
-    return "Sell orders were submitted and may still be active.", _INSPECT_IBKR_ACTION
+    return "Sell orders were submitted and may still be active.", _INSPECT_BROKER_ACTION
 
 
 def _buy_impact(
@@ -564,7 +622,7 @@ def _buy_impact(
     )
     return (
         impact,
-        _INSPECT_IBKR_ACTION if accepted or unacknowledged else default_action,
+        _INSPECT_BROKER_ACTION if accepted or unacknowledged else default_action,
     )
 
 
@@ -596,10 +654,10 @@ def _impact_and_action(
     if run.status == RunStatus.RUNNING:
         return "Broker activity may still be active; account impact is not yet final.", None
     if run.status == RunStatus.INTERRUPTED:
-        return "Broker impact is unknown.", _INSPECT_IBKR_ACTION
+        return "Broker impact is unknown.", _INSPECT_BROKER_ACTION
     if run.outcome == RunOutcome.SUCCEEDED:
         if record is None:
-            return "Broker impact is unknown.", _INSPECT_IBKR_ACTION
+            return "Broker impact is unknown.", _INSPECT_BROKER_ACTION
         activity = _success_activity(record)
         if activity == "accepted_buys":
             return (
@@ -608,7 +666,7 @@ def _impact_and_action(
                 None,
             )
         if activity == "unavailable_buy_evidence":
-            return "Broker impact is unknown.", _INSPECT_IBKR_ACTION
+            return "Broker impact is unknown.", _INSPECT_BROKER_ACTION
         if activity == "sell_only":
             return (
                 "Required sells completed and changed the account; no buy orders were required.",
@@ -619,13 +677,13 @@ def _impact_and_action(
             None,
         )
     if record is None or record.execution_stage is None:
-        return "Broker impact is unknown.", _INSPECT_IBKR_ACTION
+        return "Broker impact is unknown.", _INSPECT_BROKER_ACTION
 
     stage = record.execution_stage
     if record.final_order_evidence_complete is False and (
         stage not in _PRE_ORDER_STAGES or record.executed or record.buy_orders
     ):
-        return "Broker impact is unknown.", _INSPECT_IBKR_ACTION
+        return "Broker impact is unknown.", _INSPECT_BROKER_ACTION
     if record.buy_orders:
         return _buy_impact(record, default_action)
     if record.executed and stage in _PRE_ORDER_STAGES:
@@ -637,7 +695,7 @@ def _impact_and_action(
         ):
             return (
                 "No new orders were submitted, but earlier application orders may remain active.",
-                _INSPECT_IBKR_ACTION,
+                _INSPECT_BROKER_ACTION,
             )
         if run.failure_reason == FailureReason.FOREIGN_ORDERS:
             return (
@@ -664,7 +722,7 @@ def _impact_and_action(
         return "The sell leg completed; buy submission did not begin.", default_action
     if stage in _BUY_STAGES:
         return _buy_impact(record, default_action)
-    return "Broker impact is unknown.", _INSPECT_IBKR_ACTION
+    return "Broker impact is unknown.", _INSPECT_BROKER_ACTION
 
 
 def _json(value: object) -> str:
@@ -681,6 +739,10 @@ def _json(value: object) -> str:
             for key, item in value.items()
         }
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _json_item(label: str, value: object) -> InvestigationItemView:
+    return InvestigationItemView(label=label, value=_json(value), is_json=True)
 
 
 def _investigation(record: Optional[RunRecord]) -> tuple[InvestigationSectionView, ...]:
@@ -702,11 +764,7 @@ def _investigation(record: Optional[RunRecord]) -> tuple[InvestigationSectionVie
             )
         )
     if record.raw_allocations is not None:
-        diagnostics.append(
-            InvestigationItemView(
-                label="Raw strategy allocations", value=_json(record.raw_allocations)
-            )
-        )
+        diagnostics.append(_json_item("Raw strategy allocations", record.raw_allocations))
     if diagnostics:
         sections.append(InvestigationSectionView(title="Run diagnostics", items=tuple(diagnostics)))
 
@@ -719,9 +777,7 @@ def _investigation(record: Optional[RunRecord]) -> tuple[InvestigationSectionVie
                     InvestigationItemView(
                         label="Initial net liquidation", value=_number(record.state0.net_liquidation)
                     ),
-                    InvestigationItemView(
-                        label="Initial positions", value=_json(record.state0.positions)
-                    ),
+                    _json_item("Initial positions", record.state0.positions),
                 ),
             )
         )
@@ -733,7 +789,7 @@ def _investigation(record: Optional[RunRecord]) -> tuple[InvestigationSectionVie
         ("Targets", record.targets),
     ):
         if value is not None:
-            planning.append(InvestigationItemView(label=label, value=_json(value)))
+            planning.append(_json_item(label, value))
     for label, value in (
         ("Initial account value", record.V0),
         ("Reserve", record.reserve),
@@ -747,7 +803,7 @@ def _investigation(record: Optional[RunRecord]) -> tuple[InvestigationSectionVie
         if value is not None:
             planning.append(InvestigationItemView(label=label, value=_number(value)))
     if record.trimmed:
-        planning.append(InvestigationItemView(label="Trimmed symbols", value=_json(record.trimmed)))
+        planning.append(_json_item("Trimmed symbols", record.trimmed))
     if planning:
         sections.append(
             InvestigationSectionView(title="Targets and planning", items=tuple(planning))
@@ -756,7 +812,7 @@ def _investigation(record: Optional[RunRecord]) -> tuple[InvestigationSectionVie
         sections.append(
             InvestigationSectionView(
                 title="Price evidence",
-                items=(InvestigationItemView(label="Recorded prices", value=_json(record.prices)),),
+                items=(_json_item("Recorded prices", record.prices),),
             )
         )
     return tuple(sections)
@@ -857,6 +913,7 @@ def build_run_detail_view(run: StoredRun) -> RunDetailView:
         broker_activity=broker_activity,
         planned_sells=_planned_views(planned_sells),
         planned_buys=_planned_views(planned_buys),
+        allocations=_allocations(run, record),
         retry_information=retry_information,
         notes=notes,
         investigation=_investigation(record),

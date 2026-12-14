@@ -802,7 +802,7 @@ class SQLiteState:
             row = connection.execute(
                 f"""SELECT 1 FROM work_items
                     WHERE account_id = ? AND status IN ({placeholders})
-                      AND COALESCE(finished_at, created_at) < ?
+                      AND COALESCE(finished_at, started_at, created_at) < ?
                     LIMIT 1""",
                 (account_id, *(status.value for status in statuses), finished_before),
             ).fetchone()
@@ -1349,17 +1349,19 @@ class SQLiteState:
             connection.commit()
             return count
 
-    def prune_sessions(self, now: datetime, idle_minutes: int = 30) -> int:
+    def prune_sessions(self, now: datetime, idle_minutes: int = 30) -> tuple[str, ...]:
+        """Delete expired sessions and return the hashes that were deleted."""
         idle_cutoff = utc_now_text(now - timedelta(minutes=idle_minutes))
         current = utc_now_text(now)
         with self._connection() as connection:
-            count = connection.execute(
+            rows = connection.execute(
                 """DELETE FROM web_sessions
-                   WHERE last_seen_at <= ? OR absolute_expires_at <= ?""",
+                   WHERE last_seen_at <= ? OR absolute_expires_at <= ?
+                   RETURNING session_hash""",
                 (idle_cutoff, current),
-            ).rowcount
+            ).fetchall()
             connection.commit()
-            return count
+        return tuple(row["session_hash"] for row in rows)
 
     @staticmethod
     def _session(row: sqlite3.Row) -> WebSession:

@@ -979,15 +979,15 @@ def build_router(
         run = application.get_run(run_id)
         if run is None:
             return HTMLResponse("Not found.", status_code=404)
-        account = application.account(run.account_id)
-        account_card_available = account is not None and account.type == run.trading_mode
+        account = application.run_account(run)
+        account_page_available = account is not None
         return page(
             request,
             "run_detail.html",
             {
                 "view": build_run_detail_view(run),
                 "work_id": application.get_run_work_id(run),
-                "account_card_available": account_card_available,
+                "account_page_available": account_page_available,
                 "back_href": (
                     f"/accounts/{run.account_id}/view" if account is not None else "/accounts"
                 ),

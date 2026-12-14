@@ -83,9 +83,7 @@
     </div>
     {% else %}
     <div class="panel">
-      {% if history.more_activity %}
-      {% call ui.empty_state('No activity in the last seven days', 'Earlier activity is available under View more.') %}{% endcall %}
-      {% elif account.enabled %}
+      {% if account.enabled %}
       {% call ui.empty_state('No activity yet', 'Use Preview or Rebalance above to create the first result.') %}{% endcall %}
       {% else %}
       {% call ui.empty_state('No activity yet', 'Enable this account on the Accounts page to run Preview or Rebalance.') %}{% endcall %}
@@ -117,9 +115,7 @@
     </div>
     {% else %}
     <div class="panel">
-      {% if history.more_runs %}
-      {% call ui.empty_state('No Runs in the last seven days', 'Earlier runs are available under View more.') %}{% endcall %}
-      {% elif account.enabled %}
+      {% if account.enabled %}
       {% call ui.empty_state('No Runs yet', 'Use Preview or Rebalance above to create the first run.') %}{% endcall %}
       {% else %}
       {% call ui.empty_state('No Runs yet', 'Enable this account on the Accounts page to run Preview or Rebalance.') %}{% endcall %}

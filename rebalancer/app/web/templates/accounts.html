@@ -106,6 +106,7 @@
   <summary>Import / Export</summary>
   <div class="migration-tools__body stack">
     {% if stored_account_ids %}
+    <p class="muted small">Import is not available because you have existing accounts.</p>
     <p class="muted small">Download an account settings backup for this installation.</p>
     <div class="form-actions"><a class="button button--secondary" href="/accounts/export">Export accounts</a></div>
     {% else %}

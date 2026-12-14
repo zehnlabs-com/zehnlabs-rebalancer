@@ -62,7 +62,7 @@
     <dl class="detail-grid">
       <div>
         <dt>Account</dt>
-        <dd>{% if account_card_available %}<a href="/accounts#account-{{ view.account_id }}">{{ view.account_id }}</a>{% else %}{{ view.account_id }}{% endif %}</dd>
+        <dd>{% if account_page_available %}<a href="/accounts/{{ view.account_id }}/view">{{ view.account_id }}</a>{% else %}{{ view.account_id }}{% endif %}</dd>
       </div>
       {% for fact in view.facts %}
       <div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
@@ -75,6 +75,46 @@
     </dl>
   </div>
 </section>
+
+{% if view.allocations.strategy is not none or view.allocations.optimized is not none or view.allocations.estimated_cash_remaining %}
+<section class="panel section" aria-labelledby="allocations-title">
+  <div class="panel__header"><div><h2 id="allocations-title">Allocations</h2><p>Strategy targets, the optimized targets used for planning, and the cash expected to remain.</p></div></div>
+  <div class="panel__body">
+    <div class="allocation-grid">
+      <div>
+        <h3 id="strategy-allocations-title">Strategy allocations</h3>
+        {% if view.allocations.strategy is none %}
+        <p class="muted small">Not recorded</p>
+        {% elif view.allocations.strategy %}
+        <table class="data-table data-table--compact" aria-labelledby="strategy-allocations-title">
+          <thead><tr><th scope="col">Symbol</th><th scope="col">Allocation</th></tr></thead>
+          <tbody>{% for allocation in view.allocations.strategy %}<tr><td>{{ allocation.symbol }}</td><td>{{ allocation.weight }}</td></tr>{% endfor %}</tbody>
+        </table>
+        {% else %}
+        <p class="muted small">No allocations.</p>
+        {% endif %}
+      </div>
+      <div>
+        <h3 id="optimized-allocations-title">Optimized allocations</h3>
+        {% if view.allocations.optimized is none %}
+        <p class="muted small">Not recorded</p>
+        {% elif view.allocations.optimized %}
+        <table class="data-table data-table--compact" aria-labelledby="optimized-allocations-title">
+          <thead><tr><th scope="col">Symbol</th><th scope="col">Allocation</th></tr></thead>
+          <tbody>{% for allocation in view.allocations.optimized %}<tr><td>{{ allocation.symbol }}</td><td>{{ allocation.weight }}</td></tr>{% endfor %}</tbody>
+        </table>
+        {% else %}
+        <p class="muted small">No allocations.</p>
+        {% endif %}
+      </div>
+      <div>
+        <h3>Estimated remaining cash</h3>
+        {% if view.allocations.estimated_cash_remaining %}<p class="allocation-cash">{{ view.allocations.estimated_cash_remaining }}</p>{% else %}<p class="muted small">Not recorded</p>{% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
 
 <section class="order-grid section" aria-label="Orders">
   {{ order_panel('Sells', 'Sell order activity', view.sells) }}
@@ -102,7 +142,7 @@
       {% for section in view.investigation %}
       <section aria-labelledby="investigation-section-{{ loop.index }}">
         <h3 id="investigation-section-{{ loop.index }}">{{ section.title }}</h3>
-        <dl class="detail-grid detail-grid--fill">{% for item in section.items %}<div><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div>{% endfor %}</dl>
+        <dl class="detail-grid detail-grid--fill">{% for item in section.items %}<div><dt>{{ item.label }}</dt><dd>{% if item.is_json %}<code>{{ item.value }}</code>{% else %}{{ item.value }}{% endif %}</dd></div>{% endfor %}</dl>
       </section>
       {% endfor %}
     </div>

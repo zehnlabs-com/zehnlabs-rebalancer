@@ -803,6 +803,26 @@ class SQLiteStateTests(unittest.TestCase):
         self.assertEqual(reopened.get_login_failure("client").failure_count, 5)
         self.assertIsNotNone(failure.blocked_until)
 
+    def test_prune_sessions_returns_the_deleted_hashes(self):
+        now = datetime(2026, 11, 26, tzinfo=timezone.utc)
+
+        def session(session_hash: str, last_seen: datetime) -> WebSession:
+            return WebSession(
+                session_hash=session_hash,
+                csrf_hash="c",
+                authenticated=False,
+                created_at=utc_now_text(now),
+                last_seen_at=utc_now_text(last_seen),
+                absolute_expires_at=utc_now_text(now + timedelta(hours=12)),
+            )
+
+        self.state.create_session(session("fresh", now))
+        self.state.create_session(session("stale", now - timedelta(hours=2)))
+
+        self.assertEqual(self.state.prune_sessions(now, 30), ("stale",))
+        self.assertIsNotNone(self.state.get_session("fresh"))
+        self.assertIsNone(self.state.get_session("stale"))
+
 
 if __name__ == "__main__":
     unittest.main()

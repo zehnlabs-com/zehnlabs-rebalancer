@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,8 @@ COOKIE_NAME = "__Host-rebalancer-session"
 LOOPBACK_COOKIE_NAME = "rebalancer-session"
 IDLE_MINUTES = 30
 ABSOLUTE_HOURS = 12
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -69,7 +72,8 @@ class AuthenticationService:
         rotate_csrf: bool = False,
     ) -> Optional[SessionContext]:
         now = datetime.now(timezone.utc)
-        self.state.prune_sessions(now, IDLE_MINUTES)
+        for expired in self.state.prune_sessions(now, IDLE_MINUTES):
+            self._csrf_tokens.pop(expired, None)
         raw = request.cookies.get(self.cookie_name(request), "")
         stored = self.state.get_session(self._hash(raw)) if raw else None
         if stored is None:
@@ -106,14 +110,31 @@ class AuthenticationService:
     def validate_anonymous_post(
         self, request: Request, csrf_token: str
     ) -> Optional[SessionContext]:
-        context = self.get_session(request)
-        if context is None or not self.same_origin(request):
+        """Accept a correct sign-in even when the page's token has gone stale.
+
+        The same-origin check stays mandatory. A token that does not belong to the
+        browser's current anonymous session is treated as an expired sign-in page:
+        a fresh anonymous session is obtained and the sign-in continues. An
+        authenticated session is returned unchanged, so a stray sign-in attempt
+        cannot invalidate the tokens its other pages are using. The
+        password check, throttling, and the session rotation in ``login`` are
+        unchanged, so the only control this relaxes is the form token on /login,
+        which protects nothing while there is a single dashboard identity.
+        """
+        if not self.same_origin(request):
             return None
-        if not secrets.compare_digest(
+        context = self.get_session(request)
+        if context is not None and secrets.compare_digest(
             context.session.csrf_hash,
             self._hash(csrf_token[:4096]),
         ):
-            return None
+            return context
+        if context is not None and context.session.authenticated:
+            # A signed-in browser re-posting the form must not lose the token its
+            # other pages are using; a successful sign-in rotates the session anyway.
+            return context
+        context = self.get_session(request, ensure=True, rotate_csrf=True)
+        _log.debug("stale sign-in page token; continuing")
         return context
 
     def login(

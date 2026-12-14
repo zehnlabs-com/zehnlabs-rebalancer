@@ -885,6 +885,49 @@ fieldset.account-card {
 .detail-grid dd { margin: 0; overflow-wrap: anywhere; color: var(--ink-soft); font-weight: 600; }
 
 .detail-grid--fill > div:last-child:nth-child(odd) { grid-column: 1 / -1; border-right: 0; }
+
+.detail-grid dd code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.allocation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(11rem, 14rem);
+  gap: 1rem;
+}
+
+.allocation-grid h3 {
+  margin: 0 0 0.55rem;
+  color: var(--muted-light);
+  font-size: 0.75rem;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.allocation-grid table { margin: 0; }
+.allocation-grid td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+
+.allocation-cash {
+  margin: 0;
+  color: var(--ink);
+  font-size: 1.35rem;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
 .order-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .order-grid > .panel { margin: 0; }
 .order-list, .run-notes { padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
@@ -1011,7 +1054,7 @@ fieldset.account-card {
 @media (max-width: 52rem) {
   .page-header { align-items: flex-start; flex-direction: column; }
   .page-header__actions { justify-content: flex-start; }
-  .metric-grid, .readiness-grid, .steps, .order-grid { grid-template-columns: 1fr; }
+  .metric-grid, .readiness-grid, .steps, .order-grid, .allocation-grid { grid-template-columns: 1fr; }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .step { min-height: auto; }
   .form-grid, .detail-grid, .account-summary { grid-template-columns: 1fr; }

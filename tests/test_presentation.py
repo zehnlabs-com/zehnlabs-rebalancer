@@ -85,6 +85,10 @@ def _stored_run(
     planned_sells: list[PlannedOrderOut] | None = None,
     planned_buys: list[PlannedOrderOut] | None = None,
     notes: list[NoteOut] | None = None,
+    raw_weights: dict[str, float] | None = None,
+    targets: dict[str, float] | None = None,
+    estimated_cash_remaining: float | None = None,
+    prices: dict[str, PriceEvidence] | None = None,
 ) -> StoredRun:
     requested_at = "2026-11-27T14:35:00.000000Z"
     if status != RunStatus.TERMINAL:
@@ -123,6 +127,10 @@ def _stored_run(
         executed=sell_results,
         buy_orders=buys,
         notes=run_notes,
+        raw_weights=raw_weights,
+        targets=targets,
+        estimated_cash_remaining=estimated_cash_remaining,
+        prices=prices or {},
     )
     result = AccountRunResult(
         run_id=record.run_id,
@@ -157,6 +165,138 @@ def _stored_run(
         finished_at=record.finished_at,
         result=result,
     )
+
+
+def test_filled_orders_hide_the_redundant_status_line() -> None:
+    filled_sell = ExecutedOrder(
+        symbol="AAA",
+        side="SELL",
+        quantity=5,
+        filled_quantity=5,
+        remaining_quantity=0,
+        average_fill_price=10.0,
+        status="FILLED",
+        broker_status="Filled",
+    )
+    working_sell = ExecutedOrder(
+        symbol="BBB",
+        side="SELL",
+        quantity=5,
+        filled_quantity=2,
+        remaining_quantity=3,
+        average_fill_price=9.5,
+        status="WORKING",
+        broker_status="Submitted",
+    )
+    filled_buy = BuyOrderResult(
+        symbol="CCC",
+        requested_quantity=2,
+        limit_price=11.0,
+        acknowledgement=BuyAcknowledgement.ACCEPTED,
+        broker_status="Filled",
+    )
+    submitted_buy = BuyOrderResult(
+        symbol="DDD",
+        requested_quantity=2,
+        limit_price=11.0,
+        acknowledgement=BuyAcknowledgement.ACCEPTED,
+        broker_status="Submitted",
+    )
+    view = build_run_detail_view(
+        _stored_run(
+            outcome=RunOutcome.SUCCEEDED,
+            reason=None,
+            stage=ExecutionStage.WAITING_FOR_BUY_ACKNOWLEDGEMENTS,
+            evidence_complete=True,
+            executed=[filled_sell, working_sell],
+            buy_orders=[filled_buy, submitted_buy],
+        )
+    )
+    sells = {order.symbol: order for order in view.broker_activity.sells}
+    buys = {order.symbol: order for order in view.broker_activity.buys}
+
+    assert not any("Application status" in line for line in sells["AAA"].evidence_lines)
+    assert (
+        "Application status WORKING · Broker status Submitted"
+        in sells["BBB"].evidence_lines
+    )
+    assert not any("Broker status" in line for line in buys["CCC"].evidence_lines)
+    assert "Broker status Submitted" in buys["DDD"].evidence_lines
+
+
+def test_allocations_view_formats_weights_cash_and_missing_data() -> None:
+    view = build_run_detail_view(
+        _stored_run(
+            mode=RunMode.PREVIEW,
+            outcome=RunOutcome.PREVIEWED,
+            reason=None,
+            stage=ExecutionStage.PLANNING_BUYS,
+            raw_weights={"BBB": 0.6, "AAA": 0.4},
+            targets={"AAA": 0.5, "BBB": 0.5},
+            estimated_cash_remaining=1234.5,
+        )
+    )
+
+    assert [item.symbol for item in view.allocations.strategy] == ["AAA", "BBB"]
+    assert [item.weight for item in view.allocations.strategy] == ["40.00%", "60.00%"]
+    assert [item.weight for item in view.allocations.optimized] == ["50.00%", "50.00%"]
+    assert view.allocations.estimated_cash_remaining == "$1,234.50"
+
+    empty = build_run_detail_view(
+        _stored_run(
+            reason=FailureReason.ALLOCATIONS_UNAVAILABLE,
+            stage=ExecutionStage.FETCHING_ALLOCATIONS,
+            evidence_complete=True,
+        )
+    )
+    assert empty.allocations.strategy is None
+    assert empty.allocations.optimized is None
+    assert empty.allocations.estimated_cash_remaining is None
+
+
+def test_allocations_distinguish_recorded_empty_from_not_recorded() -> None:
+    empty = build_run_detail_view(
+        _stored_run(
+            mode=RunMode.PREVIEW,
+            outcome=RunOutcome.PREVIEWED,
+            reason=None,
+            raw_weights={},
+            targets={},
+            estimated_cash_remaining=50000.0,
+        )
+    )
+    assert empty.allocations.strategy == ()
+    assert empty.allocations.optimized == ()
+    assert empty.allocations.estimated_cash_remaining == "$50,000.00"
+
+    missing = build_run_detail_view(
+        _stored_run(
+            mode=RunMode.PREVIEW,
+            outcome=RunOutcome.PREVIEWED,
+            reason=None,
+        )
+    )
+    assert missing.allocations.strategy is None
+    assert missing.allocations.optimized is None
+
+
+def test_investigation_marks_json_values_for_code_rendering() -> None:
+    view = build_run_detail_view(
+        _stored_run(
+            stage=ExecutionStage.PLANNING_BUYS,
+            evidence_complete=True,
+            targets={"AAA": 0.5},
+            prices={"AAA": PriceEvidence(used_mark=10.0)},
+        )
+    )
+    items = {
+        item.label: item for section in view.investigation for item in section.items
+    }
+
+    assert items["Targets"].is_json
+    assert items["Recorded prices"].is_json
+    assert not items["Execution stage"].is_json
+    assert not items["Final broker evidence"].is_json
 
 
 def test_run_detail_mappings_are_exhaustive() -> None:
@@ -304,7 +444,7 @@ def test_pretrade_failure_reports_no_new_orders_and_retains_raw_allocations() ->
             FailureReason.CANCEL_NOT_CONFIRMED,
             ExecutionStage.CANCELLING_OWN_ORDERS,
             "earlier application orders may remain active",
-            "Inspect IBKR open orders and positions",
+            "Inspect broker open orders and positions",
         ),
         (
             FailureReason.FOREIGN_ORDERS,
@@ -358,7 +498,7 @@ def test_partial_sell_failure_reports_diagnostics_and_possible_active_order() ->
 
     assert "partially filled" in view.account_impact
     assert "may still be active" in view.account_impact
-    assert "Inspect IBKR open orders and positions" in (view.next_action or "")
+    assert "Inspect broker open orders and positions" in (view.next_action or "")
     assert len(view.broker_activity.sells) == 1
     sell = view.broker_activity.sells[0]
     assert sell.requested_quantity == "10"
@@ -541,7 +681,7 @@ def test_incomplete_or_unknown_evidence_never_becomes_no_change() -> None:
     )
     assert incomplete.account_impact == "Broker impact is unknown."
     assert crashed.account_impact == "Broker impact is unknown."
-    assert "Inspect IBKR" in (crashed.next_action or "")
+    assert "Inspect broker" in (crashed.next_action or "")
 
 
 def test_known_preexecution_internal_failure_does_not_request_broker_inspection() -> None:
