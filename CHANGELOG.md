@@ -16,9 +16,9 @@
 
 - Reworked the run-result Allocations card: strategy and planned allocations sit side by side
   under `Strategy and planned allocations`, a symbol moved by the Replacement Set reads
-  `SOURCE → TARGET` in the planned table so both tables keep Strategy order, and the estimated
-  remaining cash moved from its own column into a full-width summary row beneath the tables.
-  The card stacks its tables on narrow screens.
+  `SOURCE → TARGET` in the planned table so both tables keep Strategy order, and estimated
+  remaining cash sits beneath the planned table instead of in its own column. The card stacks
+  its tables on narrow screens, and the `Run facts` panel is now `Run summary`.
 
 - Replaced whole-share floor sizing and cash-shortfall priority trimming with a portfolio-wide
   PuLP/native-HiGHS optimization that minimizes total absolute dollar drift. The initial model

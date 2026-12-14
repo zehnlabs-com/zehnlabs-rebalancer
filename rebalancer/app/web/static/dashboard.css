@@ -958,8 +958,8 @@ fieldset.account-card {
   align-items: baseline;
   justify-content: space-between;
   gap: 0.35rem 1rem;
-  margin-top: 1.5rem;
-  padding-top: 0.9rem;
+  margin-top: 0.85rem;
+  padding-top: 0.85rem;
   border-top: 1px solid var(--border);
 }
 

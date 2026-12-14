@@ -56,8 +56,8 @@
 </section>
 {% endif %}
 
-<section class="panel section" aria-labelledby="run-facts-title">
-  <div class="panel__header"><div><h2 id="run-facts-title">Run facts</h2><p class="mono">{{ view.run_id }}</p></div></div>
+<section class="panel section" aria-labelledby="run-summary-title">
+  <div class="panel__header"><div><h2 id="run-summary-title">Run summary</h2><p class="mono">{{ view.run_id }}</p></div></div>
   <div class="panel__body">
     <dl class="detail-grid">
       <div>
@@ -113,11 +113,11 @@
         {% else %}
         <p class="muted small">No allocations.</p>
         {% endif %}
+        <div class="allocation-summary">
+          <span class="allocation-summary__label">Estimated remaining cash</span>
+          {% if view.allocations.estimated_cash_remaining %}<span class="allocation-summary__value">{{ view.allocations.estimated_cash_remaining }}</span>{% else %}<span class="muted small">Not recorded</span>{% endif %}
+        </div>
       </div>
-    </div>
-    <div class="allocation-summary">
-      <span class="allocation-summary__label">Estimated remaining cash</span>
-      {% if view.allocations.estimated_cash_remaining %}<span class="allocation-summary__value">{{ view.allocations.estimated_cash_remaining }}</span>{% else %}<span class="muted small">Not recorded</span>{% endif %}
     </div>
   </div>
 </section>

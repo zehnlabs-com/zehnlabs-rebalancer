@@ -2200,6 +2200,10 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         self.assertIn("50.00%", page)
         self.assertIn("$42.25", page)
         self.assertLess(page.index('id="allocations-title"'), page.index("<h2>Sells</h2>"))
+        planned_table = page.index('id="optimized-allocations-title"')
+        self.assertLess(
+            page.index("</table>", planned_table), page.index("Estimated remaining cash")
+        )
         self.assertIn("<code>", page)
 
     def test_run_detail_planned_allocations_follow_strategy_order(self):
