@@ -89,6 +89,7 @@ def _stored_run(
     targets: dict[str, float] | None = None,
     estimated_cash_remaining: float | None = None,
     prices: dict[str, PriceEvidence] | None = None,
+    replacement_set: str | None = None,
 ) -> StoredRun:
     requested_at = "2026-11-27T14:35:00.000000Z"
     if status != RunStatus.TERMINAL:
@@ -129,6 +130,7 @@ def _stored_run(
         notes=run_notes,
         raw_weights=raw_weights,
         targets=targets,
+        replacement_set=replacement_set,
         estimated_cash_remaining=estimated_cash_remaining,
         prices=prices or {},
     )
@@ -252,6 +254,40 @@ def test_allocations_view_formats_weights_cash_and_missing_data() -> None:
     assert empty.allocations.strategy is None
     assert empty.allocations.optimized is None
     assert empty.allocations.estimated_cash_remaining is None
+
+
+def test_allocations_keep_strategy_order_and_name_replaced_symbols() -> None:
+    view = build_run_detail_view(
+        _stored_run(
+            mode=RunMode.PREVIEW,
+            outcome=RunOutcome.PREVIEWED,
+            reason=None,
+            stage=ExecutionStage.PLANNING_BUYS,
+            raw_weights={"AAPL": 0.6, "DBC": 0.2, "UVXY": 0.2},
+            targets={"AAPL": 0.55, "PDBC": 0.19, "VXX": 0.26},
+            replacement_set="ira",
+        )
+    )
+    assert [item.symbol for item in view.allocations.optimized] == [
+        "AAPL", "PDBC", "VXX"
+    ]
+    assert view.allocations.optimized[1].replaced_from == ("DBC",)
+
+
+def test_replacement_scale_only_names_symbols_the_strategy_holds() -> None:
+    view = build_run_detail_view(
+        _stored_run(
+            mode=RunMode.PREVIEW,
+            outcome=RunOutcome.PREVIEWED,
+            reason=None,
+            stage=ExecutionStage.PLANNING_BUYS,
+            raw_weights={"VIXY": 0.5, "UVXY": 0.5},
+            targets={"VXX": 1.0},
+            replacement_set="ira",
+        )
+    )
+    assert [item.symbol for item in view.allocations.optimized] == ["VXX"]
+    assert view.allocations.optimized[0].replaced_from == ("UVXY", "VIXY")
 
 
 def test_allocations_distinguish_recorded_empty_from_not_recorded() -> None:

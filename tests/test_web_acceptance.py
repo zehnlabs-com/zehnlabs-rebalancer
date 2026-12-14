@@ -2187,16 +2187,70 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
         client, _ = self.harness.login()
 
         page = client.get(f"/runs/{start.run_id}").text
-        self.assertIn('<h2 id="allocations-title">Allocations</h2>', page)
+        self.assertIn(
+            "<p>Strategy and planned allocations</p>", page
+        )
         self.assertIn('<h3 id="strategy-allocations-title">Strategy allocations</h3>', page)
-        self.assertIn('<h3 id="optimized-allocations-title">Optimized allocations</h3>', page)
-        self.assertIn("<h3>Estimated remaining cash</h3>", page)
+        self.assertIn('<h3 id="optimized-allocations-title">Planned allocations</h3>', page)
+        self.assertIn(
+            '<span class="allocation-summary__label">Estimated remaining cash</span>', page
+        )
         self.assertIn("40.00%", page)
         self.assertIn("60.00%", page)
         self.assertIn("50.00%", page)
         self.assertIn("$42.25", page)
         self.assertLess(page.index('id="allocations-title"'), page.index("<h2>Sells</h2>"))
         self.assertIn("<code>", page)
+
+    def test_run_detail_planned_allocations_follow_strategy_order(self):
+        requested = utc_now_text(self.harness.clock.now())
+        start = RunStart(
+            run_id="planned-order-presentation",
+            batch_id="planned-order-batch",
+            account=self.harness.account,
+            trading_mode=self.harness.settings.trading_mode,
+            run_mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            requested_at=requested,
+        )
+        record = RunRecord(
+            run_id=start.run_id,
+            account_id=ACCOUNT_ID,
+            strategy_name=self.harness.account.strategy_name,
+            mode=RunMode.PREVIEW,
+            source=RunSource.DASHBOARD,
+            started_at=requested,
+            finished_at=requested,
+            outcome=RunOutcome.PREVIEWED,
+            raw_weights={"AAPL": 0.6, "DBC": 0.2, "UVXY": 0.2},
+            targets={"AAPL": 0.55, "PDBC": 0.19, "VXX": 0.26},
+            replacement_set="ira",
+        )
+        self.harness.state.start_runs([start])
+        self.harness.state.finish_run(
+            AccountRunResult(
+                run_id=start.run_id,
+                account_id=ACCOUNT_ID,
+                strategy_name=self.harness.account.strategy_name,
+                mode=RunMode.PREVIEW,
+                source=RunSource.DASHBOARD,
+                outcome=RunOutcome.PREVIEWED,
+                record=record,
+            )
+        )
+        client, _ = self.harness.login()
+
+        page = client.get(f"/runs/{start.run_id}").text
+        planned = page[page.index('id="optimized-allocations-title"') :]
+        planned = planned[: planned.index("</table>")]
+        self.assertIn('<span class="allocation-replaced">DBC →</span> PDBC', planned)
+        self.assertIn('<span class="allocation-replaced">UVXY →</span> VXX', planned)
+
+        planned_symbols = [
+            cell.split("</td>")[0].split("</span>")[-1].strip()
+            for cell in planned.split("<td>")[1::2]
+        ]
+        self.assertEqual(planned_symbols, ["AAPL", "PDBC", "VXX"])
 
     def test_recent_runs_leave_an_account_from_another_mode_unlinked(self):
         requested = utc_now_text(self.harness.clock.now())
@@ -2288,8 +2342,9 @@ class DashboardRouteAcceptanceTests(unittest.TestCase):
             partial_page.index('id="allocations-title"') : partial_page.index("<h2>Sells</h2>")
         ]
         self.assertIn("<td>AAA</td>", partial_block)
-        self.assertIn('<p class="muted small">Not recorded</p>', partial_block)
-        self.assertNotIn("allocation-cash", partial_block)
+        self.assertIn('<span class="muted small">Not recorded</span>', partial_block)
+        self.assertIn("Estimated remaining cash", partial_block)
+        self.assertNotIn("allocation-summary__value", partial_block)
 
     def test_readiness_does_not_claim_unverified_delivery(self):
         self.harness.state.save_notification_settings(

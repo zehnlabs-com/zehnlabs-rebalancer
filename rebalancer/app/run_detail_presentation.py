@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+from rebalance_calculator import REPLACEMENT_SETS
 
 from .presentation import format_dashboard_time, format_strategy_name
 from .results import (
@@ -205,8 +206,15 @@ class RunFactView(_ViewModel):
 
 
 class AllocationView(_ViewModel):
+    """One allocation row.
+
+    ``replaced_from`` names the Strategy symbols a Replacement Set moved into
+    ``symbol``, so the template can keep both tables in Strategy order.
+    """
+
     symbol: str
     weight: str
+    replaced_from: tuple[str, ...] = ()
 
 
 class AllocationsView(_ViewModel):
@@ -527,6 +535,52 @@ def _allocation_views(
     )
 
 
+def _replacement_sources(
+    weights: Optional[Mapping[str, float]], replacement_set: Optional[str]
+) -> Mapping[str, tuple[str, ...]]:
+    """Map each planned symbol to the Strategy symbols a Replacement Set moved."""
+    if weights is None or replacement_set is None:
+        return {}
+    grouped: dict[str, list[str]] = defaultdict(list)
+    for rule in REPLACEMENT_SETS.get(replacement_set, ()):
+        if weights.get(rule.source, 0) != 0:
+            grouped[rule.target].append(rule.source)
+    return {target: tuple(sorted(sources)) for target, sources in grouped.items()}
+
+
+def _optimized_allocation_views(
+    targets: Optional[Mapping[str, float]],
+    weights: Optional[Mapping[str, float]],
+    replacement_set: Optional[str],
+) -> Optional[tuple[AllocationView, ...]]:
+    """Planned targets followed in Strategy order so both tables line up."""
+    if targets is None:
+        return None
+    sources_by_target = _replacement_sources(weights, replacement_set)
+    positions = {symbol: index for index, symbol in enumerate(sorted(weights or {}))}
+    rows: list[tuple[int, str, tuple[str, ...], float]] = []
+    for symbol, weight in targets.items():
+        replaced_from = tuple(
+            source
+            for source in sources_by_target.get(symbol, ())
+            if source in positions
+        )
+        position = min(
+            (positions[source] for source in replaced_from),
+            default=positions.get(symbol, len(positions)),
+        )
+        rows.append((position, symbol, replaced_from, weight))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return tuple(
+        AllocationView(
+            symbol=symbol,
+            weight=f"{weight:.2%}",
+            replaced_from=replaced_from,
+        )
+        for _, symbol, replaced_from, weight in rows
+    )
+
+
 def _allocations(run: StoredRun, record: Optional[RunRecord]) -> AllocationsView:
     if record is None:
         return AllocationsView()
@@ -535,7 +589,9 @@ def _allocations(run: StoredRun, record: Optional[RunRecord]) -> AllocationsView
         cash = run.estimated_cash_remaining
     return AllocationsView(
         strategy=_allocation_views(record.raw_weights),
-        optimized=_allocation_views(record.targets),
+        optimized=_optimized_allocation_views(
+            record.targets, record.raw_weights, record.replacement_set
+        ),
         estimated_cash_remaining=_money(cash) if cash is not None else None,
     )
 

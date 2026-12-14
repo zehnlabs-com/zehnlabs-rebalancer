@@ -6,14 +6,19 @@
   logout; the same-origin check still applies. Overview's Recent Runs now leads with the
   requested time (linked to the run) and shows the run's Strategy under its Account, which
   links to the Account page. Run results link the Account number to that page and show a new
-  Allocations section (strategy allocations, optimized allocations, estimated remaining cash)
-  before Sells and Buys. Filled orders no longer repeat their status line, JSON evidence in
-  Details renders in `<code>`, and run copy says "broker" instead of "IBKR". The Account page
-  shows its newest retained activity and runs regardless of age, spanning at most seven days
-  back from the newest record. The Accounts import panel states why import is unavailable
-  when accounts exist, and the Notifications readiness copy no longer claims unverified
-  delivery. The duplicated run-result notes remain a known, separately tracked issue
-  (`docs/notes-issue.md`).
+  Allocations section before Sells and Buys. Filled orders no longer repeat their status
+  line, JSON evidence in Details renders in `<code>`, and run copy says "broker" instead of
+  "IBKR". The Account page shows its newest retained activity and runs regardless of age,
+  spanning at most seven days back from the newest record. The Accounts import panel states
+  why import is unavailable when accounts exist, and the Notifications readiness copy no
+  longer claims unverified delivery. The duplicated run-result notes remain a known,
+  separately tracked issue (`docs/notes-issue.md`).
+
+- Reworked the run-result Allocations card: strategy and planned allocations sit side by side
+  under `Strategy and planned allocations`, a symbol moved by the Replacement Set reads
+  `SOURCE → TARGET` in the planned table so both tables keep Strategy order, and the estimated
+  remaining cash moved from its own column into a full-width summary row beneath the tables.
+  The card stacks its tables on narrow screens.
 
 - Replaced whole-share floor sizing and cash-shortfall priority trimming with a portfolio-wide
   PuLP/native-HiGHS optimization that minimizes total absolute dollar drift. The initial model

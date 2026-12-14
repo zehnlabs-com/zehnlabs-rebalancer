@@ -78,15 +78,15 @@
 
 {% if view.allocations.strategy is not none or view.allocations.optimized is not none or view.allocations.estimated_cash_remaining %}
 <section class="panel section" aria-labelledby="allocations-title">
-  <div class="panel__header"><div><h2 id="allocations-title">Allocations</h2><p>Strategy targets, the optimized targets used for planning, and the cash expected to remain.</p></div></div>
+  <div class="panel__header"><div><h2 id="allocations-title">Allocations</h2><p>Strategy and planned allocations</p></div></div>
   <div class="panel__body">
     <div class="allocation-grid">
-      <div>
+      <div class="allocation-column">
         <h3 id="strategy-allocations-title">Strategy allocations</h3>
         {% if view.allocations.strategy is none %}
         <p class="muted small">Not recorded</p>
         {% elif view.allocations.strategy %}
-        <table class="data-table data-table--compact" aria-labelledby="strategy-allocations-title">
+        <table class="allocation-table" aria-labelledby="strategy-allocations-title">
           <thead><tr><th scope="col">Symbol</th><th scope="col">Allocation</th></tr></thead>
           <tbody>{% for allocation in view.allocations.strategy %}<tr><td>{{ allocation.symbol }}</td><td>{{ allocation.weight }}</td></tr>{% endfor %}</tbody>
         </table>
@@ -94,23 +94,30 @@
         <p class="muted small">No allocations.</p>
         {% endif %}
       </div>
-      <div>
-        <h3 id="optimized-allocations-title">Optimized allocations</h3>
+      <div class="allocation-column">
+        <h3 id="optimized-allocations-title">Planned allocations</h3>
         {% if view.allocations.optimized is none %}
         <p class="muted small">Not recorded</p>
         {% elif view.allocations.optimized %}
-        <table class="data-table data-table--compact" aria-labelledby="optimized-allocations-title">
+        <table class="allocation-table" aria-labelledby="optimized-allocations-title">
           <thead><tr><th scope="col">Symbol</th><th scope="col">Allocation</th></tr></thead>
-          <tbody>{% for allocation in view.allocations.optimized %}<tr><td>{{ allocation.symbol }}</td><td>{{ allocation.weight }}</td></tr>{% endfor %}</tbody>
+          <tbody>
+            {% for allocation in view.allocations.optimized %}
+            <tr>
+              <td>{% if allocation.replaced_from %}<span class="allocation-replaced">{{ allocation.replaced_from|join(' + ') }} →</span> {% endif %}{{ allocation.symbol }}</td>
+              <td>{{ allocation.weight }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
         </table>
         {% else %}
         <p class="muted small">No allocations.</p>
         {% endif %}
       </div>
-      <div>
-        <h3>Estimated remaining cash</h3>
-        {% if view.allocations.estimated_cash_remaining %}<p class="allocation-cash">{{ view.allocations.estimated_cash_remaining }}</p>{% else %}<p class="muted small">Not recorded</p>{% endif %}
-      </div>
+    </div>
+    <div class="allocation-summary">
+      <span class="allocation-summary__label">Estimated remaining cash</span>
+      {% if view.allocations.estimated_cash_remaining %}<span class="allocation-summary__value">{{ view.allocations.estimated_cash_remaining }}</span>{% else %}<span class="muted small">Not recorded</span>{% endif %}
     </div>
   </div>
 </section>

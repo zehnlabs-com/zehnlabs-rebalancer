@@ -903,12 +903,15 @@ fieldset.account-card {
 
 .allocation-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(11rem, 14rem);
-  gap: 1rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 1.5rem;
 }
 
-.allocation-grid h3 {
-  margin: 0 0 0.55rem;
+.allocation-column { min-width: 0; }
+
+.allocation-column h3 {
+  margin: 0 0 0.6rem;
   color: var(--muted-light);
   font-size: 0.75rem;
   font-weight: 750;
@@ -916,15 +919,63 @@ fieldset.account-card {
   text-transform: uppercase;
 }
 
-.allocation-grid table { margin: 0; }
-.allocation-grid td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.allocation-table { margin: 0; table-layout: fixed; }
 
-.allocation-cash {
-  margin: 0;
-  color: var(--ink);
-  font-size: 1.35rem;
+.allocation-table th:last-child,
+.allocation-table td:last-child { width: 7.5rem; }
+
+.allocation-table th {
+  padding: 0.6rem 0.75rem;
+  background: var(--surface-subtle);
+  color: var(--muted-light);
+  font-size: 0.68rem;
   font-weight: 750;
-  letter-spacing: -0.03em;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.allocation-table th:last-child { text-align: right; }
+
+.allocation-table td {
+  padding: 0.5rem 0.75rem;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+
+.allocation-table td:first-child { overflow-wrap: anywhere; }
+.allocation-table td:last-child {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.allocation-replaced { color: var(--muted); font-weight: 500; }
+
+.allocation-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+  margin-top: 1.5rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+
+.allocation-summary__label {
+  color: var(--muted-light);
+  font-size: 0.75rem;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.allocation-summary__value {
+  color: var(--ink);
+  font-size: 1.1rem;
+  font-weight: 750;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 
