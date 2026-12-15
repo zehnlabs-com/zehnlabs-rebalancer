@@ -53,7 +53,7 @@ services:
       args:
         VERSION: *system-version
     environment:
-      DASHBOARD_PORT: "18778"
+      DASHBOARD_PORT: "${DASHBOARD_PORT:-18778}"
       DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SERVICE_VERSION: *system-version
@@ -65,7 +65,7 @@ services:
     volumes:
       - rebalancer_state:/app/state
     ports:
-      - "127.0.0.1:18778:18778"
+      - "127.0.0.1:${DASHBOARD_PORT:-18778}:${DASHBOARD_PORT:-18778}"
     depends_on:
       - ibkr-gateway
     networks:

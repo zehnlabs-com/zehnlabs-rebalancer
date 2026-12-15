@@ -9,7 +9,7 @@ The repository must produce the same two-container rebalancer stack for both Rai
 
 The `rebalancer` process must use one embedded SQLite database for Account configuration, pending work, Run history, and dashboard security state. The Gateway must retain its separate `ib_settings` volume. PostgreSQL, a separate dashboard container, a separate worker container, and a new management CLI are not part of this design.
 
-The dashboard is the management interface on both Railway and a VPS. It is always started. Railway exposes it through Railway's HTTPS domain. Docker Compose publishes it only on the host loopback interface at `127.0.0.1:18778`; the subscriber decides how to reach that loopback-only service securely.
+The dashboard is the management interface on both Railway and a VPS. It is always started. Railway exposes it through Railway's HTTPS domain. Docker Compose publishes it only on the host loopback interface, by default at `127.0.0.1:18778`. The subscriber decides how to reach that loopback-only service securely.
 
 All existing portfolio calculation, order construction, broker safety checks, signal processing, retry policy, and notification behavior must remain unchanged except for the changes specified here.
 
@@ -60,7 +60,7 @@ Do not put SQL, allocation validation, subscription changes, scheduling decision
 
 ## 4. Process lifecycle
 
-`python -m app.main` must start Uvicorn on `0.0.0.0:$DASHBOARD_PORT` with exactly one worker. `DASHBOARD_PORT` is an integer deployment setting whose default is `18778`; the Compose deployment sets it to `18778`. FastAPI's lifespan must own the application lifecycle:
+`python -m app.main` must start Uvicorn on `0.0.0.0:$DASHBOARD_PORT` with exactly one worker. `DASHBOARD_PORT` is an integer deployment setting whose default is `18778`. FastAPI's lifespan must own the application lifecycle:
 
 1. Construct the immutable application configuration and environment-backed runtime settings.
 2. Open `/app/state/rebalancer.db`, initialize or migrate to schema version 2, enable foreign keys, and run `PRAGMA quick_check`.
@@ -92,7 +92,7 @@ Keep all current environment variables that remain relevant to the two container
 
 - `DASHBOARD_ADMIN_PASSWORD`: password for the fixed dashboard username `admin`.
 
-Support `DASHBOARD_PORT` and default it to `18778`. It changes only the container listener; the VPS host-side address remains `127.0.0.1:18778`.
+Compose must read `DASHBOARD_PORT` from `.env` and use it for both the container listener and the VPS loopback port. An unset or empty value defaults to `18778`.
 
 To enable login, the password must be between 16 and 1,024 characters and must not equal `admin`, `password`, `changeme`, or the documented example value. Any missing or unusable value must allow startup, log an error that names the variable without printing its value, and cause every login attempt to fail.
 
@@ -518,7 +518,7 @@ The supplied Compose stack must:
 - keep `ib_settings` mounted at the Gateway's current settings path;
 - add a named `rebalancer_state` volume mounted at `/app/state`;
 - remove the `config.yaml`, `accounts.yaml`, and `data` mounts;
-- publish the dashboard as `127.0.0.1:18778:18778`;
+- publish the dashboard as `127.0.0.1:${DASHBOARD_PORT:-18778}:${DASHBOARD_PORT:-18778}`;
 - retain any Gateway API or VNC host mappings only on loopback by default;
 - pass `DASHBOARD_ADMIN_PASSWORD` and existing application variables to `rebalancer`;
 - pass IBKR credentials only to `ibkr-gateway`;
@@ -680,7 +680,7 @@ Use FastAPI's in-process test client with fake discovery, clock, subscriber, exe
 
 The implementation is complete only when all of these scenarios pass:
 
-1. **Fresh VPS installation:** `docker compose up` starts two containers; the dashboard is reachable at `http://localhost:18778` on the host but not through a non-loopback host address; login with `admin` and the `.env` password works; broker Accounts can be added without editing a file.
+1. **Fresh VPS installation:** `docker compose up` starts two containers. The dashboard is reachable only on host loopback at the configured port (default `http://localhost:18778`). Login with `admin` and the `.env` password works. Broker Accounts can be added without editing a file.
 2. **Fresh Railway installation:** deploy from the template URL and verify that Railway builds
    from `main`, pulls the approved Gateway digest, creates the two services and two volumes,
    generates revealable passwords, exposes only the dashboard through HTTPS, and preserves state

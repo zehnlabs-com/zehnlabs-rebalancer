@@ -2,6 +2,8 @@
 
 The supported topology has exactly two deployable services: `rebalancer` and the pinned stock `ibkr-gateway`. `rebalancer/` remains the Python source directory; it is not a third service.
 
+Docker Compose uses `DASHBOARD_PORT` from `.env` (default `18778`) for the host loopback mapping, the Uvicorn listener, and the container health check.
+
 Railway builds `rebalancer/Dockerfile` from the root of the GitHub repository on `main` and pulls
 the stock Gateway image by digest. Its HTTPS proxy targets only the dashboard. The application
 reaches Gateway through Railway private DNS. Each service initializes ownership of its own

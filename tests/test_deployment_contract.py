@@ -45,8 +45,11 @@ class DeploymentContractTests(unittest.TestCase):
                 }
             ],
         )
+        dashboard_port = "${DASHBOARD_PORT:-18778}"
+        rebalancer = compose["services"]["rebalancer"]
+        self.assertEqual(rebalancer["environment"]["DASHBOARD_PORT"], dashboard_port)
         self.assertEqual(
-            compose["services"]["rebalancer"]["ports"], ["127.0.0.1:18778:18778"]
+            rebalancer["ports"], [f"127.0.0.1:{dashboard_port}:{dashboard_port}"]
         )
         for port in gateway["ports"]:
             self.assertTrue(port.startswith("127.0.0.1:") or port.startswith("${VNC_BIND_ADDRESS:-127.0.0.1}:"))

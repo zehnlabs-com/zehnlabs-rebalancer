@@ -52,8 +52,8 @@ start_container() {
     password_environment=(-e "DASHBOARD_ADMIN_PASSWORD=${dashboard_password}")
   fi
   docker run -d --name "$container" \
-    -p "127.0.0.1:${host_port}:18778" \
-    -e DASHBOARD_PORT=18778 \
+    -p "127.0.0.1:${host_port}:${host_port}" \
+    -e "DASHBOARD_PORT=${host_port}" \
     -e TRADING_MODE=paper \
     "${password_environment[@]}" \
     -e ZEHNLABS_API_KEY=smoke-not-a-real-key \
@@ -140,7 +140,7 @@ for _ in range(60):
 else:
     raise SystemExit(f"Work Item did not reach {expected!r}")
 
-for path, marker in (("/accounts", "U900001"), ("/runs", "U900001")):
+for path, marker in (("/accounts", "U900001"), ("/accounts/U900001/runs", 'href="/runs/')):
     response = open_request(
         urllib.request.Request(
             f"{origin}{path}",
@@ -219,7 +219,7 @@ wait_for_work_status Finished
 docker exec "$container" sh -c '
 workers=0
 retained_listener=0
-listener_inode="$(awk '\''$2 == "00000000:495A" && $4 == "0A" { print $10; exit }'\'' /proc/1/net/tcp)"
+listener_inode="$(awk -v port="$DASHBOARD_PORT" '\''$2 == sprintf("00000000:%04X", port) && $4 == "0A" { print $10; exit }'\'' /proc/1/net/tcp)"
 [ -n "$listener_inode" ]
 for status in /proc/[0-9]*/status; do
   [ -r "$status" ] || continue

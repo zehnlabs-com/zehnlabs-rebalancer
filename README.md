@@ -40,7 +40,7 @@ A failed planning Run retains the Account and price inputs collected before the 
    settings directory. The long-running Gateway container still runs as the
    stock image's unprivileged user.
 
-3. Open `http://localhost:18778`, log in as `admin`, and add your broker Accounts. The supplied Compose file binds the dashboard, Gateway API ports, and VNC to host loopback. It does not expose them on a public interface.
+3. Open `http://localhost:18778` (or the port you set with `DASHBOARD_PORT` in `.env`), log in as `admin`, and add your broker Accounts. The supplied Compose file binds the dashboard, Gateway API ports, and VNC to host loopback. It does not expose them on a public interface.
 
 For a remote VPS, reach the dashboard through an SSH tunnel, private VPN, or a separately configured HTTPS reverse proxy. Do not publish its plain HTTP port.
 
@@ -122,7 +122,7 @@ Trading defaults are immutable typed Python configuration. The former `config.ya
 Deployment settings remain environment-backed:
 
 - `DASHBOARD_ADMIN_PASSWORD` (16+ characters, no known default; missing or unsafe values disable login and log an error);
-- `DASHBOARD_PORT` (dashboard listener, default `18778`);
+- `DASHBOARD_PORT` (dashboard listener and Compose host port, default `18778`);
 - `TRADING_MODE` (`paper` or `live`);
 - `ZEHNLABS_API_KEY` and `ZEHNLABS_API_BASE_URL` for `rebalancer`;
 - `IB_USERNAME` and `IB_PASSWORD` for `ibkr-gateway` only;

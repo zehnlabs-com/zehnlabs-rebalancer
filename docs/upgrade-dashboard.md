@@ -2,6 +2,8 @@
 
 This is a breaking state-interface migration.
 
+Before upgrading Compose, check `DASHBOARD_PORT` in `.env`. Compose now honors an existing custom value on both the host and container. If you use a custom port, update any SSH tunnel or reverse proxy that targets the dashboard. The default remains `18778`.
+
 1. Ensure no Run or broker order is active. Stop the old stack.
 2. Back up `.env`, the legacy `accounts.yaml`, `config.yaml`, `data/`, and `ib_settings`.
 3. Compare the legacy `config.yaml` with the shipped v3 defaults. The new release does not import it and uses exact immutable code defaults. Record explicit acceptance of every lost customization before activation.

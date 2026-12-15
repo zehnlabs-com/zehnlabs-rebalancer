@@ -14,7 +14,9 @@ docker compose logs -f rebalancer
 docker compose logs -f ibkr-gateway
 ```
 
-The dashboard is published only at `127.0.0.1:18778`. Gateway live, paper, and VNC mappings are also loopback-only by default. Use an SSH tunnel, private VPN, or separately managed HTTPS proxy for remote access.
+The dashboard listens on host loopback at `127.0.0.1:18778` by default. To change the port, set `DASHBOARD_PORT=19000` in `.env`, run `docker compose up -d rebalancer`, and open `http://127.0.0.1:19000`. Compose uses the same port inside the container.
+
+Gateway live, paper, and VNC mappings are also loopback-only by default. Use an SSH tunnel, private VPN, or separately managed HTTPS proxy for remote access.
 
 Account configuration and management use the dashboard. Do not add bind mounts for `accounts.yaml`, `config.yaml`, or `data/`.
 
@@ -53,4 +55,4 @@ Stop `rebalancer` or use SQLite's online backup operation from a trusted mainten
 
 ## Multiple installations
 
-Set a unique `COMPOSE_PROJECT_NAME` and unique loopback ports per installation. Each Compose project then receives separate named volumes and a separate network. The dashboard host port is fixed by the supplied file; use a small reviewed Compose override for additional instances. Do not change the container listener from `18778`.
+Give each installation a unique `COMPOSE_PROJECT_NAME` and separate ports for `DASHBOARD_PORT`, `IB_LIVE_API_PORT`, `IB_PAPER_API_PORT`, and `VNC_PORT` in its `.env`. Each Compose project then receives separate named volumes and a separate network.
